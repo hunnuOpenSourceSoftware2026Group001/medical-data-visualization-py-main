@@ -131,6 +131,58 @@ class TrafficSyncService:
         finally:
             conn.close()
 
+    def import_frame(self, dataset_code: str, df, trigger='import', source=None):
+        """从 DataFrame 幂等导入（数据管理模块上传文件走此入口）。
+
+        与 full_import 共用 INSERT_TEMPLATES / 日志 / 写锁，仅数据来源不同；
+        这样上传导入与实时更新走完全一致的清洗与幂等规则。
+        """
+        import pandas as pd
+        processor_cls = PROCESSORS.get(dataset_code)
+        if not processor_cls:
+            raise ValueError(f'未知数据集: {dataset_code}')
+        if not isinstance(df, pd.DataFrame) or df.empty:
+            raise ValueError('上传文件无有效数据')
+
+        t0 = time.time()
+        batch_id = new_batch_id('import')
+        processor = processor_cls()
+        rows = processor.process_frame(df, batch_id)
+        stats = processor.stats
+        if source:
+            for r in rows:
+                r['source'] = source
+
+        sql = INSERT_TEMPLATES[dataset_code]
+        conn = self._conn()
+        try:
+            with self._write_lock, conn.cursor() as cur:
+                before = self._table_count(cur, processor.table)
+                cur.executemany(sql, [self._normalize(r) for r in rows])
+                after = self._table_count(cur, processor.table)
+                inserted = max(0, after - before)
+                updated = len(rows) - inserted
+                self.write_log(cur, batch_id, dataset_code, trigger, 'success',
+                               stats['source_count'], inserted, updated, stats['dropped'],
+                               int((time.time() - t0) * 1000))
+            conn.commit()
+            return {
+                'batch_id': batch_id, 'dataset_code': dataset_code, 'status': 'success',
+                'source_count': stats['source_count'], 'valid_count': stats['valid_count'],
+                'dropped': stats['dropped'], 'inserted': inserted, 'updated': updated,
+                'total': after, 'duration_ms': int((time.time() - t0) * 1000),
+            }
+        except Exception as e:
+            conn.rollback()
+            with conn.cursor() as cur:
+                self.write_log(cur, batch_id, dataset_code, trigger, 'failed',
+                               stats.get('source_count', 0), 0, 0, 0,
+                               int((time.time() - t0) * 1000), e)
+            conn.commit()
+            raise
+        finally:
+            conn.close()
+
     @staticmethod
     def _normalize(row):
         """MySQL 不接受 pd.NA/numpy 标量，统一转 Python 原生类型。"""

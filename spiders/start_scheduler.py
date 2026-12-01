@@ -63,7 +63,7 @@ class SchedulerSystem:
                 'crawl_all_diseases': {
                     'job_id': 'crawl_all_diseases',
                     'trigger': 'cron',
-                    'cron_expression': {'hour': 1, 'minute': 0},  # 每天凌晨1点执行
+                    'cron_expression': {'hour': 8, 'minute': 0},  # 每天上午8点执行
                     'func': scheduled_crawl_all_diseases,
                     'args': (10,),  # 每个疾病爬取10页
                     'kwargs': {},
