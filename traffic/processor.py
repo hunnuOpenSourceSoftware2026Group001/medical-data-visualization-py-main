@@ -50,8 +50,12 @@ class BaseProcessor:
         raise NotImplementedError
 
     def process(self, batch_id=None) -> list[dict]:
+        return self.process_frame(self.read(), batch_id)
+
+    def process_frame(self, df: pd.DataFrame, batch_id=None) -> list[dict]:
+        """从传入的 DataFrame 清洗（供数据管理模块的上传文件导入复用同一套规则）。"""
         self._batch_id = batch_id or new_batch_id(self.dataset_code)
-        raw = self.read()
+        raw = df
         cleaned = self.clean(raw)
         rows = self.transform(cleaned)
         self.stats = {
