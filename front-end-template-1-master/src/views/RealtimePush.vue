@@ -376,8 +376,11 @@ export default {
         ])
         if (statsRes && statsRes.code === 200 && statsRes.data) {
           this.roadRiskTotal = Number(statsRes.data.roadRiskTotal || 0)
+          const syncInfo = statsRes.data.sync || {}
           this.schedulerRunning = Boolean(
-            statsRes.data.sync && statsRes.data.sync.running
+            syncInfo.scheduler_running !== undefined
+              ? syncInfo.scheduler_running
+              : syncInfo.running
           )
           if (this.syncClient) {
             this.syncClient.seedBaseline(statsRes.data)

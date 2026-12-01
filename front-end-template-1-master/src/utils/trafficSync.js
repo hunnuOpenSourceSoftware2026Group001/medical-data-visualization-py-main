@@ -63,8 +63,17 @@ export function createTrafficSyncClient(options = {}) {
       typeof stats.roadRiskTotal === 'number' ? stats.roadRiskTotal : null
     const logs = (stats.sync && stats.sync.recent_logs) || []
     const latest = logs.length > 0 ? logs[0] : null
+    const inserted =
+      latest && latest.inserted !== undefined
+        ? latest.inserted
+        : (latest && latest.rows_inserted) || 0
+    const updated =
+      latest && latest.updated !== undefined
+        ? latest.updated
+        : (latest && latest.rows_updated) || 0
+    const syncTime = latest ? latest.sync_time || latest.finished_at || '' : ''
     const batch = latest
-      ? `${latest.batch_id || ''}:${latest.rows_inserted || 0}:${latest.rows_updated || 0}:${latest.finished_at || ''}`
+      ? `${latest.batch_id || ''}:${inserted}:${updated}:${syncTime}`
       : null
     return { total, batch }
   }
@@ -118,6 +127,26 @@ export function createTrafficSyncClient(options = {}) {
   const connect = () => {
     if (socket) return
     setStatus('connecting')
+
+    // 连接时主动种一次基线并同步调度器状态，避免 TableData 等未主动调 /traffic/stats 的页面漏掉前 3 秒定时入库
+    if (http && lastTotal === null && lastBatchKey === null) {
+      http
+        .get('/traffic/stats')
+        .then((res) => {
+          const stats = res && res.data ? res.data : null
+          if (!stats) return
+          seedBaseline(stats)
+          const syncInfo = stats.sync || {}
+          const isRunning = Boolean(
+            syncInfo.scheduler_running !== undefined
+              ? syncInfo.scheduler_running
+              : syncInfo.running
+          )
+          setSchedulerActive(isRunning)
+        })
+        .catch(() => {})
+    }
+
     socket = io(wsUrl, {
       transports: ['websocket', 'polling'],
       reconnection: true,

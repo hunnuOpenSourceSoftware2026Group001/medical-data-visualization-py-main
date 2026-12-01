@@ -169,9 +169,9 @@
               </span>
               <span class="log-dataset">{{ log.dataset_code || 'road_risk' }}</span>
               <span class="log-counts">
-                新增 {{ log.rows_inserted || 0 }} / 更新 {{ log.rows_updated || 0 }}
+                新增 {{ log.inserted !== undefined ? log.inserted : (log.rows_inserted || 0) }} / 更新 {{ log.updated !== undefined ? log.updated : (log.rows_updated || 0) }}
               </span>
-              <span class="log-time">{{ log.finished_at || log.started_at || '' }}</span>
+              <span class="log-time">{{ log.sync_time || log.finished_at || log.started_at || '' }}</span>
             </div>
           </div>
           <div v-else class="empty-sync">暂无同步日志记录</div>
@@ -244,10 +244,15 @@ export default {
       return 'WS 未连接（支持手动刷新）'
     },
     syncRunning() {
-      return Boolean(this.stats.sync && this.stats.sync.running)
+      const sync = this.stats.sync || {}
+      return Boolean(
+        sync.scheduler_running !== undefined ? sync.scheduler_running : sync.running
+      )
     },
     pendingIncomingCount() {
-      return (this.stats.sync && this.stats.sync.pending_incoming) || 0
+      const sync = this.stats.sync || {}
+      if (sync.pending !== undefined) return sync.pending
+      return sync.pending_incoming || 0
     },
     recentLogs() {
       return (this.stats.sync && this.stats.sync.recent_logs) || []
