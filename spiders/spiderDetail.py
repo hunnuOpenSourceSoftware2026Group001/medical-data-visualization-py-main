@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from pymysql import connect
@@ -7,13 +8,18 @@ from selenium.webdriver.common.by import By
 from webdriver_manager.chrome import ChromeDriverManager
 from utils.db_config import get_db_config
 
-# 直接实现querys函数以避免模块导入问题（使用统一数据库配置）
-cfg = get_db_config(charset='utf8')
-conn = connect(**cfg)
-cursor = conn.cursor()
+# 本地 chromedriver 路径
+LOCAL_CHROMEDRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'chromedriver.exe')
+
 
 def querys(sql, params, type='no_select'):
+    """每次调用新建连接并关闭，避免多线程共享全局 cursor 造成 SQL 串扰。"""
+    conn = None
+    cursor = None
     try:
+        cfg = get_db_config(charset='utf8')
+        conn = connect(**cfg)
+        cursor = conn.cursor()
         cursor.execute(sql, params)
         if type == 'select':
             return cursor.fetchall()
@@ -21,8 +27,14 @@ def querys(sql, params, type='no_select'):
         return True
     except Exception as e:
         print(e)
-        conn.rollback()
+        if conn:
+            conn.rollback()
         return False
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
 
 # service = Service('./chromedriver.exe')
 # browser =webdriver.Chrome(service=service)
@@ -33,8 +45,11 @@ class spider(object):
         self.spiderUrl = spiderUrl
 
     def startBrowser(self):
-        # 使用webdriver-manager自动管理ChromeDriver版本
-        service = Service(ChromeDriverManager().install())
+        # 优先使用本地 chromedriver，避免联网下载
+        if os.path.exists(LOCAL_CHROMEDRIVER):
+            service = Service(LOCAL_CHROMEDRIVER)
+        else:
+            service = Service(ChromeDriverManager().install())
         option = webdriver.ChromeOptions()
         browser = webdriver.Chrome(service=service, options=option)
         return browser

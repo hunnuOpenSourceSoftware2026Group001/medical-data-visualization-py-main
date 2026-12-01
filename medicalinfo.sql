@@ -25,7 +25,7 @@ CREATE TABLE `cases` (
   `gender` varchar(255) DEFAULT NULL,
   `age` varchar(255) DEFAULT NULL,
   `time` varchar(255) DEFAULT NULL,
-  `content` varchar(255) DEFAULT NULL,
+  `content` varchar(2000) DEFAULT NULL,
   `docName` varchar(255) DEFAULT NULL,
   `docHospital` varchar(255) DEFAULT NULL,
   `department` varchar(255) DEFAULT NULL,

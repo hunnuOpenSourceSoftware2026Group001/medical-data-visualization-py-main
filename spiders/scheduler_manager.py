@@ -83,7 +83,10 @@ class SchedulerManager:
                 id=job_id,
                 args=args or (),
                 kwargs=kwargs or {},
-                replace_existing=True
+                replace_existing=True,
+                max_instances=1,            # 同一任务不并发
+                coalesce=True,              # 错过的多次触发合并为一次
+                misfire_grace_time=300      # 错过窗口 5 分钟内仍补跑
             )
             
             # 安全获取next_run_time
@@ -124,7 +127,10 @@ class SchedulerManager:
                 id=job_id,
                 args=args or (),
                 kwargs=kwargs or {},
-                replace_existing=True
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=300
             )
             
             # 安全获取next_run_time
@@ -232,13 +238,20 @@ class SchedulerManager:
             job = self.scheduler.get_job(job_id)
             if job:
                 logger.info(f"立即执行任务: {job_id}")
+                # 用固定 id，配合 max_instances=1，避免手动触发与定时任务并发执行
+                immediate_id = f"{job_id}_immediate"
+                if self.scheduler.get_job(immediate_id):
+                    logger.warning(f"任务 {job_id} 的立即执行仍在进行中，忽略重复触发")
+                    return
                 self.scheduler.add_job(
                     func=job.func,
                     trigger='date',
                     run_date=datetime.datetime.now(),
                     args=job.args,
                     kwargs=job.kwargs,
-                    id=f"{job_id}_immediate_{datetime.datetime.now().timestamp()}"
+                    id=immediate_id,
+                    max_instances=1,
+                    misfire_grace_time=300
                 )
             else:
                 logger.warning(f"任务ID '{job_id}' 不存在")
