@@ -1,4 +1,5 @@
 import os
+from urllib.parse import quote_plus
 
 import pymysql
 from dotenv import load_dotenv
@@ -60,7 +61,11 @@ def get_db_connection(**overrides):
 def get_sqlalchemy_url(**overrides) -> str:
     """构造 SQLAlchemy 使用的连接 URL，供 tree.py 等模块使用。"""
     cfg = get_db_config(**overrides)
+    # 用户名/密码需做 URL 转义，否则密码中的 @ : / # 等字符会破坏 URL 结构。
+    # 例如密码 med@123456 若不转义，会被解析成 pwd=med、host=123456@127.0.0.1。
+    user = quote_plus(str(cfg['user']))
+    password = quote_plus(str(cfg['password']))
     return (
-        f"mysql+pymysql://{cfg['user']}:{cfg['password']}@{cfg['host']}:{cfg['port']}"
+        f"mysql+pymysql://{user}:{password}@{cfg['host']}:{cfg['port']}"
         f"/{cfg['database']}?charset={cfg['charset']}"
     )

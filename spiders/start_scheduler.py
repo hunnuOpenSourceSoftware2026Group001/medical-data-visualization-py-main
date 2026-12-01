@@ -6,24 +6,31 @@ import signal
 import argparse
 from datetime import datetime
 
-# 配置根日志 - 只输出到控制台
+# 配置根日志：控制台 + 落盘（logs/scheduler.log，按大小轮转）
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_LOG_DIR = os.path.join(_ROOT_DIR, 'logs')
+os.makedirs(_LOG_DIR, exist_ok=True)
+try:
+    from logging.handlers import RotatingFileHandler
+    _file_handler = RotatingFileHandler(
+        os.path.join(_LOG_DIR, 'scheduler.log'), maxBytes=5 * 1024 * 1024,
+        backupCount=3, encoding='utf-8'
+    )
+    _file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+except Exception:
+    _file_handler = logging.StreamHandler()
 logging.basicConfig(
-    level=logging.WARNING,
+    level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler()
-    ]
+    handlers=[logging.StreamHandler(), _file_handler],
+    force=True
 )
 logger = logging.getLogger('start_scheduler')
-# 为start_scheduler单独配置控制台输出
-console_handler = logging.StreamHandler()
-console_handler.setLevel(logging.INFO)
-console_handler.setFormatter(logging.Formatter('%(message)s'))
-logger.setLevel(logging.INFO)
-logger.addHandler(console_handler)
 
-# 添加当前目录到Python路径
+# 添加 spiders 目录与项目根目录到 Python 路径（后者保证 utils.* 可导入）
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 # 导入各个模块
 try:
@@ -291,6 +298,8 @@ def parse_arguments():
                         default='start', help='操作: start(启动), stop(停止), list(列出), run(运行), pause(暂停), resume(恢复)')
     parser.add_argument('--job', '-j', help='任务ID，用于run/pause/resume操作')
     parser.add_argument('--daemon', '-d', action='store_true', help='以守护进程方式运行')
+    parser.add_argument('--with-initial-crawl', action='store_true',
+                        help='启动时立即执行一次全量爬取（默认关闭，避免与01:00定时任务重叠）')
     return parser.parse_args()
 
 def main():
@@ -310,10 +319,14 @@ def main():
             logger.info("启动医疗疾病数据定时任务系统...")
             
             if scheduler_system.start():
-                # 运行示例：立即执行一次数据爬取任务进行测试
-                logger.info("系统启动成功，执行一次测试任务")
-                scheduler_system.run_job_now('crawl_all_diseases')
-                
+                # 默认不再在启动时立即全量爬取（耗时且与定时任务重叠）；
+                # 仅当显式传入 --with-initial-crawl 时才执行。
+                if getattr(args, 'with_initial_crawl', False):
+                    logger.info("系统启动成功，按参数要求执行一次全量爬取")
+                    scheduler_system.run_job_now('crawl_all_diseases')
+                else:
+                    logger.info("系统启动成功（未启用启动即爬取，等待定时任务触发）")
+
                 if args.daemon:
                     # 守护进程模式
                     logger.info("以守护进程模式运行")
@@ -328,11 +341,15 @@ def main():
         
         elif args.action == 'list':
             logger.info("列出所有定时任务...")
-            # 启动调度器（如果未启动）
+            # 启动调度器并注册任务，保证 list 能看到完整任务清单
             try:
                 scheduler_manager.start()
-            except:
+            except Exception:
                 pass
+            try:
+                scheduler_system.configure_tasks()
+            except Exception as e:
+                logger.error(f"注册任务失败: {e}")
             scheduler_system.list_tasks()
             # 停止调度器
             scheduler_manager.shutdown()

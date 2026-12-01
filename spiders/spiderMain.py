@@ -29,6 +29,15 @@ logger = logging.getLogger('spiderMain')
 # 数据库配置（统一从 utils.db_config / .env 读取）
 DB_CONFIG = get_db_config()
 
+# CSV 文件路径：基于本文件位置的绝对路径，与 data_sync_manager.py 保持一致，
+# 消除"采集写相对路径、同步读绝对路径"导致的路径分裂问题。
+CSV_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'temp2.csv')
+# 本地 chromedriver 路径（避免联网下载）
+LOCAL_CHROMEDRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'chromedriver.exe')
+
+# 是否允许抓取失败时生成模拟数据（默认关闭，防止假数据污染库）
+ALLOW_MOCK_DATA = os.getenv('ALLOW_MOCK_DATA', '0') == '1'
+
 def querys(sql, params, type='no_select'):
     """执行SQL查询，使用局部连接确保连接正确关闭"""
     conn = None
@@ -82,13 +91,18 @@ class spider(object):
         self.wait = None    # WebDriverWait实例
 
     def init(self):
-        # 创建/重建 CSV 文件
-        # 注意：这里使用 'w' 模式，每次爬虫运行都会重置 temp2.csv，
-        # 只保留本次采集的数据，避免 save_to_sql 反复导入历史记录导致 cases 表数据膨胀
-        with open('temp2.csv', 'w', newline='', encoding='utf-8') as wf:
-            write = csv.writer(wf)
-            write.writerow(["type","gender","age","time","content","docName","docHospital","department",
-                             "detailUrl","height","weight","illDuration","allergy"])
+        # CSV 表头初始化：仅当文件不存在或为空时写入表头，不再每次用 'w' 覆盖。
+        # 原实现在 crawl_all_diseases 循环中每种病都会清空 CSV，导致只剩最后一种病的数据。
+        need_header = (not os.path.exists(CSV_FILE_PATH)) or os.path.getsize(CSV_FILE_PATH) == 0
+        if need_header:
+            os.makedirs(os.path.dirname(CSV_FILE_PATH), exist_ok=True)
+            with open(CSV_FILE_PATH, 'w', newline='', encoding='utf-8') as wf:
+                write = csv.writer(wf)
+                write.writerow(["type","gender","age","time","content","docName","docHospital","department",
+                                "detailUrl","height","weight","illDuration","allergy"])
+            logger.info(f"已初始化 CSV 表头: {CSV_FILE_PATH}")
+        else:
+            logger.info(f"CSV 已存在，保留历史数据: {CSV_FILE_PATH}")
         
         # 创建数据库表
         try:
@@ -148,8 +162,13 @@ class spider(object):
             # 设置页面加载策略为eager（只加载DOM，不等待资源）
             chrome_options.page_load_strategy = 'eager'
             
-            # 初始化WebDriver
-            service = Service(ChromeDriverManager().install())
+            # 初始化WebDriver：优先使用本地 chromedriver，避免联网下载
+            if os.path.exists(LOCAL_CHROMEDRIVER):
+                service = Service(LOCAL_CHROMEDRIVER)
+                logger.info("使用本地 chromedriver")
+            else:
+                logger.warning("本地 chromedriver 不存在，回退到自动下载")
+                service = Service(ChromeDriverManager().install())
             self.driver = webdriver.Chrome(service=service, options=chrome_options)
             
             # 减少等待时间，提高爬取速度
@@ -686,16 +705,14 @@ class spider(object):
                 
         except Exception as e:
             logger.error(f"爬虫运行出错: {e}")
-            # 如果抓取失败，尝试使用模拟数据填充CSV文件
-            logger.info("尝试生成模拟数据...")
-            # 只有第一次才使用模拟数据
-            if not mock_data_used:
+            # 抓取失败默认不再生成模拟数据，避免假数据污染数据库；
+            # 仅在显式设置环境变量 ALLOW_MOCK_DATA=1 时才允许（用于演示）。
+            if ALLOW_MOCK_DATA and not mock_data_used:
+                logger.warning("ALLOW_MOCK_DATA=1，生成模拟数据（仅演示用）")
                 self.generate_mock_data(type)
                 mock_data_used = True
-                # 返回模拟数据的数量
-                return 5  # 模拟数据生成了5条
-            else:
-                return 0  # 不是第一次，不使用模拟数据
+                return 5
+            return 0
         # 移除finally块中的浏览器关闭逻辑，让浏览器在整个爬虫任务期间保持打开状态
             
     def generate_mock_data(self, disease_type):
@@ -746,21 +763,33 @@ class spider(object):
             self.save_to_csv(data)
         print(f"成功生成{len(mock_data)}条{disease_type}的模拟数据")
 
-    def save_to_csv(self,resultData):
-        with open('temp2.csv', 'a', newline='', encoding='utf-8') as f:
+    def save_to_csv(self, resultData):
+        with open(CSV_FILE_PATH, 'a', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow(resultData)
 
     def save_to_sql(self):
-        with open('temp2.csv', 'r', encoding='utf-8') as r_f:
-            reader = csv.reader(r_f)
-            for i in reader:
-                if i[0] == 'type':
-                    continue
-                querys('''
-                    insert into cases(type,gender,age,time,content,docName,docHospital,department,detailUrl)
-                    values (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                ''',[i[0],i[1],i[2],i[3],i[4],i[5],i[6],i[7],i[8]])
+        """把 CSV 数据写入 cases。
+
+        已改为走 data_sync_manager 的幂等同步逻辑（ON DUPLICATE KEY UPDATE），
+        避免爬虫旁路纯 INSERT 造成双写膨胀；确保 detailUrl 唯一索引已建立。
+        """
+        try:
+            from data_sync_manager import data_sync_manager
+            logger.info("调用 data_sync_manager 执行幂等同步")
+            return data_sync_manager.sync_csv_to_db()
+        except Exception as e:
+            logger.warning(f"幂等同步不可用({e})，回退到直接插入")
+            with open(CSV_FILE_PATH, 'r', encoding='utf-8') as r_f:
+                reader = csv.reader(r_f)
+                for i in reader:
+                    if not i or i[0] == 'type':
+                        continue
+                    querys('''
+                        INSERT INTO cases(type,gender,age,time,content,docName,docHospital,department,detailUrl)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ON DUPLICATE KEY UPDATE content=VALUES(content), docName=VALUES(docName)
+                    ''', [i[0], i[1], i[2], i[3], i[4], i[5], i[6], i[7], i[8]])
 
 if __name__ == '__main__':
     spiderObj = spider()
