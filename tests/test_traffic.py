@@ -102,3 +102,36 @@ def test_original_medical_data_untouched():
         assert all(not c.startswith('traffic_') for c in cols)
     finally:
         conn.close()
+
+
+def test_stats_lighting_and_risk_levels(client, db_conn):
+    """成员3 需求：/traffic/stats 返回 byLighting 与 riskLevels，结果须与库内聚合一致。"""
+    resp = client.get('/traffic/stats')
+    assert resp.status_code == 200
+    data = resp.get_json()['data']
+
+    # 字段存在且与 byWeather 同构
+    for key in ('byWeather', 'byRoadType', 'byLighting'):
+        assert key in data and isinstance(data[key], list)
+        if data[key]:
+            assert set(data[key][0].keys()) == {'name', 'value'}
+
+    with db_conn.cursor() as cur:
+        cur.execute('SELECT COUNT(*) FROM traffic_road_risk')
+        total = cur.fetchone()[0]
+        cur.execute('SELECT lighting, ROUND(AVG(accident_risk),4) c FROM traffic_road_risk '
+                    'GROUP BY lighting ORDER BY c DESC')
+        expect_lighting = [{'name': r[0], 'value': float(r[1])} for r in cur.fetchall()]
+        cur.execute("SELECT CASE WHEN accident_risk<0.3 THEN '低' "
+                    "WHEN accident_risk<0.7 THEN '中' ELSE '高' END lvl, COUNT(*) "
+                    "FROM traffic_road_risk GROUP BY lvl")
+        expect_levels = {r[0]: int(r[1]) for r in cur.fetchall()}
+
+    assert data['roadRiskTotal'] == total
+    assert data['byLighting'] == expect_lighting
+
+    got = {x['name']: x['value'] for x in data['riskLevels']}
+    assert got == expect_levels
+    assert sum(got.values()) == total          # 三档合计恒等于总数
+    if got:
+        assert [x['name'] for x in data['riskLevels']] == ['低', '中', '高']  # 固定顺序

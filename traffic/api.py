@@ -41,11 +41,26 @@ def stats():
             by_weather = [{'name': x[0], 'value': float(x[1])} for x in cur.fetchall()]
             cur.execute("SELECT road_type, ROUND(AVG(accident_risk),4) c FROM traffic_road_risk GROUP BY road_type ORDER BY c DESC")
             by_road = [{'name': x[0], 'value': float(x[1])} for x in cur.fetchall()]
+            # 按光照分组的平均风险（供道路风险分析页对比图，字段格式同 byWeather）
+            cur.execute("SELECT lighting, ROUND(AVG(accident_risk),4) c FROM traffic_road_risk GROUP BY lighting ORDER BY c DESC")
+            by_lighting = [{'name': x[0], 'value': float(x[1])} for x in cur.fetchall()]
+            # 风险三档数量：低<0.3 / 中 0.3~0.7 / 高>=0.7（分档阈值与前端约定一致）
+            cur.execute("""
+                SELECT CASE WHEN accident_risk < 0.3 THEN '低'
+                            WHEN accident_risk < 0.7 THEN '中'
+                            ELSE '高' END AS lvl,
+                       COUNT(*) AS cnt
+                FROM traffic_road_risk
+                GROUP BY lvl
+                ORDER BY FIELD(lvl, '低', '中', '高')
+            """)
+            risk_levels = [{'name': x[0], 'value': int(x[1])} for x in cur.fetchall()]
         return _ok({
             'roadRiskTotal': r[0], 'avgRisk': float(r[1]) if r[1] is not None else 0,
             'minRisk': float(r[2]) if r[2] is not None else 0, 'maxRisk': float(r[3]) if r[3] is not None else 0,
             'sampleTotal': s[0], 'accidentCount': int(s[1] or 0), 'accidentRate': float(s[2]) if s[2] is not None else 0,
             'byWeather': by_weather, 'byRoadType': by_road,
+            'byLighting': by_lighting, 'riskLevels': risk_levels,
             'sync': sync_service.status(),
         })
     finally:
