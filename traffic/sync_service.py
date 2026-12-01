@@ -214,9 +214,11 @@ class TrafficSyncService:
                             """, (str(e)[:1000], rid))
                             stats['failed'] += 1
                 stats['consumed'] = len(pending)
-                self.write_log(cur, batch_id, 'mixed', trigger, 'success',
-                               len(pending), stats['applied'], 0, stats['failed'],
-                               int((time.time() - t0) * 1000))
+                # 只有真正消费到记录才写日志，避免定时空跑污染 sync_log
+                if pending:
+                    self.write_log(cur, batch_id, 'mixed', trigger, 'success',
+                                   len(pending), stats['applied'], 0, stats['failed'],
+                                   int((time.time() - t0) * 1000))
             conn.commit()
             stats['duration_ms'] = int((time.time() - t0) * 1000)
             return stats
