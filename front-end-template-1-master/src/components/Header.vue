@@ -1,7 +1,7 @@
 <template>
   <div id="header" >
       <div id="header-left">
-          <h1>医疗疾病数据分析大屏可视化系统</h1>
+          <h1>道路交通安全风险分析与智能问答系统</h1>
       </div>
       <div id="header-nav">
             <div  :class="['header-nav-item',activePath == item.path ? 'active' : '','cool-border']" @click="routerChange(item.path)" v-for="item in routerLink">
@@ -31,7 +31,9 @@ export default {
         }
     },
     created(){
-        this.routerLink = this.$router.options.routes;
+        this.routerLink = this.$router.options.routes.filter(
+            (r) => !(r.meta && r.meta.hidden)
+        );
         this.activePath = this.$route.path
         this.interval = setInterval(() => {
             this.currentDateTime = this.getCurrentDateTime();
