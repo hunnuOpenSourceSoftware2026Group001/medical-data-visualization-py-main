@@ -254,6 +254,43 @@ def scheduled_crawl_all_diseases(pages=3):
     logger.info(f"定时任务触发爬取所有疾病")
     return crawler_scheduler.crawl_all_diseases(pages)
 
+
+def backfill_detail_fields(limit=None):
+    """回填 cases 表中 height/weight/illDuration/allergy 四个详情字段。
+
+    通过 spiderDetail 逐条回访详情页补全。此操作依赖目标网站且耗时，
+    提供为手动入口（默认不加入定时 job），需要时显式调用。
+    """
+    import spiderDetail
+    from utils.db_config import get_db_config
+    from pymysql import connect
+
+    logger.info("开始回填详情字段")
+    cfg = get_db_config()
+    conn = connect(**cfg)
+    try:
+        with conn.cursor() as cur:
+            sql = ("SELECT id, detailUrl FROM cases WHERE detailUrl IS NOT NULL "
+                   "AND detailUrl <> '' AND (height IS NULL OR height='')")
+            if limit:
+                sql += f" LIMIT {int(limit)}"
+            cur.execute(sql)
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    ok = fail = 0
+    for case_id, url in rows:
+        try:
+            spiderDetail.spider(url).main(case_id)
+            ok += 1
+        except Exception as e:
+            logger.error(f"回填 id={case_id} 失败: {e}")
+            fail += 1
+    logger.info(f"详情字段回填完成: 成功{ok}, 失败{fail}")
+    return ok, fail
+
+
 if __name__ == "__main__":
     # 测试爬取功能
     logger.info("测试爬虫调度器")

@@ -58,7 +58,24 @@ except ImportError as e:
     crawler_scheduler = None
     disease_types = []
 
+# ================= [新增] 数据同步模块导入 =================
+try:
+    from data_sync_manager import data_sync_manager
+except ImportError as e:
+    print(f"⚠️ 导入数据同步模块失败: {e}")
+    data_sync_manager = None
+
 app = Flask(__name__)
+
+# ================= [新增] 交通内核：数据实时更新模块 =================
+try:
+    from traffic.api import traffic_bp, traffic_socketio
+    app.register_blueprint(traffic_bp)
+    traffic_socketio.init_app(app)
+    print("✅ 交通内核模块已加载（Blueprint + WebSocket /ws/traffic）")
+except ImportError as e:
+    print(f"⚠️ 导入交通模块失败: {e}")
+    traffic_socketio = None
 
 # ================= [新增] AI 引擎初始化 =================
 ai_engine = None
@@ -202,7 +219,7 @@ def _ensure_data_management_tables():
               gender VARCHAR(255) DEFAULT NULL,
               age VARCHAR(255) DEFAULT NULL,
               time VARCHAR(255) DEFAULT NULL,
-              content VARCHAR(255) DEFAULT NULL,
+              content VARCHAR(2000) DEFAULT NULL,
               docName VARCHAR(255) DEFAULT NULL,
               docHospital VARCHAR(255) DEFAULT NULL,
               department VARCHAR(255) DEFAULT NULL,
@@ -213,6 +230,25 @@ def _ensure_data_management_tables():
               allergy VARCHAR(255) DEFAULT NULL,
               PRIMARY KEY (id),
               KEY idx_version_id (version_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            """
+        )
+
+        # sync_log：CSV→MySQL 同步日志（记录每次同步的时间/条数/状态/错误）
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sync_log (
+              id INT NOT NULL AUTO_INCREMENT,
+              sync_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              status VARCHAR(20) NOT NULL,
+              csv_count INT DEFAULT 0,
+              inserted INT DEFAULT 0,
+              updated INT DEFAULT 0,
+              failed INT DEFAULT 0,
+              duration_ms INT DEFAULT 0,
+              error_msg VARCHAR(2048) DEFAULT NULL,
+              PRIMARY KEY (id),
+              KEY idx_sync_time (sync_time)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """
         )
@@ -532,17 +568,36 @@ def submitModel():
 
 @app.route('/tableData', methods=['GET', 'POST'])
 def tableData():
+    """病例表格数据。新增可选分页参数 page/page_size（均从 1 开始）。
+
+    不传分页参数时保持原有行为（返回全部），兼容现有前端。
+    """
     tableDataList = getAllCasesData()
+    total = len(tableDataList)
+
+    page = request.values.get('page')
+    page_size = request.values.get('page_size')
+    paginated = tableDataList
+    if page is not None and page_size is not None:
+        try:
+            page = max(1, int(page))
+            page_size = max(1, min(500, int(page_size)))
+            start = (page - 1) * page_size
+            paginated = tableDataList[start:start + page_size]
+        except (ValueError, TypeError):
+            pass  # 参数非法时退回全量
+
     # 按照原有逻辑，去掉 id，只保留业务字段供表格展示
-    resultData = [x[1:] for x in tableDataList]
+    resultData = [x[1:] for x in paginated]
     # 同时单独返回每条记录的 id，供前端作为真实序号使用
-    ids = [x[0] for x in tableDataList]
+    ids = [x[0] for x in paginated]
     return jsonify({
         'message': 'success',
         'code': 200,
         'data': {
             'resultData': resultData,
-            'ids': ids
+            'ids': ids,
+            'total': total
         }
     })
 
@@ -569,13 +624,23 @@ def data_summary():
         )
         active_sources = cursor.fetchone()[0] or 0
 
+        # 最新同步时间（来自真实 sync_log 记录）
+        last_sync_time = None
+        try:
+            cursor.execute("SELECT MAX(sync_time) FROM sync_log WHERE status IN ('success','partial')")
+            _lst = cursor.fetchone()[0]
+            last_sync_time = _lst.strftime('%Y-%m-%d %H:%M:%S') if _lst else None
+        except Exception:
+            pass  # sync_log 不存在时忽略
+
         return jsonify({
             'message': 'success',
             'code': 200,
             'data': {
                 'totalRecords': int(total_records),
                 'todayUpdates': int(today_updates),
-                'activeSources': int(active_sources)
+                'activeSources': int(active_sources),
+                'lastSyncTime': last_sync_time
             }
         })
     except Exception as e:
@@ -586,6 +651,67 @@ def data_summary():
             cursor.close()
         if conn:
             conn.close()
+
+
+@app.route('/data/sync/status', methods=['GET'])
+def data_sync_status():
+    """同步状态：最近同步时间/状态/条数/错误 + 最近 N 条 sync_log（供大屏展示最新数据）。"""
+    conn = None
+    cursor = None
+    try:
+        # 内存中的同步器状态
+        status = data_sync_manager.get_sync_status() if data_sync_manager else {}
+
+        conn = _get_db_conn()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, sync_time, status, csv_count, inserted, updated, failed, duration_ms, error_msg "
+            "FROM sync_log ORDER BY id DESC LIMIT 20"
+        )
+        rows = cursor.fetchall()
+        logs = [{
+            'id': r[0],
+            'sync_time': r[1].strftime('%Y-%m-%d %H:%M:%S') if r[1] else None,
+            'status': r[2], 'csv_count': r[3], 'inserted': r[4],
+            'updated': r[5], 'failed': r[6], 'duration_ms': r[7], 'error_msg': r[8]
+        } for r in rows]
+
+        cursor.execute("SELECT MAX(sync_time) FROM sync_log WHERE status IN ('success','partial')")
+        last_ok = cursor.fetchone()[0]
+        return jsonify({
+            'message': 'success',
+            'code': 200,
+            'data': {
+                'status': status,
+                'last_success_time': last_ok.strftime('%Y-%m-%d %H:%M:%S') if last_ok else None,
+                'recent_logs': logs
+            }
+        })
+    except Exception as e:
+        print("同步状态接口异常：", e)
+        return jsonify({'message': 'error', 'code': 500, 'data': {'error': str(e)}}), 500
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/data/sync/run', methods=['POST'])
+def data_sync_run():
+    """手动触发一次 CSV→MySQL 同步（受同步器内部锁保护，避免与定时任务并发）。"""
+    if not data_sync_manager:
+        return jsonify({'message': 'error', 'code': 503, 'data': {'error': '同步模块不可用'}}), 503
+    try:
+        ok = data_sync_manager.force_sync()
+        status = data_sync_manager.get_sync_status()
+        return jsonify({
+            'message': 'success' if ok else 'partial',
+            'code': 200 if ok else 207,
+            'data': status
+        })
+    except Exception as e:
+        return jsonify({'message': 'error', 'code': 500, 'data': {'error': str(e)}}), 500
 
 
 @app.route('/data/sources', methods=['GET'])
@@ -902,12 +1028,20 @@ def import_cases():
         conn = _get_db_conn()
         cursor = conn.cursor()
         try:
+            # 依赖 cases.detailUrl 前缀唯一索引 uk_detailUrl 实现幂等导入：
+            # 重复 URL 更新而非重复插入。数据文件内部也先按 detailUrl 去重。
             sql = (
                 "INSERT INTO cases (type, gender, age, time, content, "
                 "docName, docHospital, department, detailUrl, height, weight, illDuration, allergy) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE content=VALUES(content), gender=VALUES(gender), "
+                "age=VALUES(age), `time`=VALUES(`time`), docName=VALUES(docName), "
+                "docHospital=VALUES(docHospital), department=VALUES(department), "
+                "height=VALUES(height), weight=VALUES(weight), illDuration=VALUES(illDuration), "
+                "allergy=VALUES(allergy)"
             )
             data = []
+            seen_urls = set()
             for _, row in df.iterrows():
                 values = []
                 for col in TEMPLATE_COLUMNS:
@@ -915,16 +1049,34 @@ def import_cases():
                     if isinstance(v, float) and pd.isna(v):
                         v = None
                     values.append(v if v is not None else None)
+                url_idx = TEMPLATE_COLUMNS.index('detailUrl')
+                url_key = (str(values[url_idx]).strip() if values[url_idx] is not None else '')
+                if url_key and url_key in seen_urls:
+                    continue  # 文件内部重复，跳过
+                if url_key:
+                    seen_urls.add(url_key)
                 data.append(tuple(values))
 
-            cursor.executemany(sql, data)
-            inserted = cursor.rowcount or len(data)
+            count_before = None
+            try:
+                cursor.execute("SELECT COUNT(*) FROM cases")
+                count_before = cursor.fetchone()[0]
+            except Exception:
+                pass
+
+            affected = cursor.executemany(sql, data)
+
+            # MySQL: 插入=1, 更新=2。以行数差得到真实新增数，其余为更新（覆盖）。
+            cursor.execute("SELECT COUNT(*) FROM cases")
+            count_after = cursor.fetchone()[0]
+            inserted = (count_after - count_before) if count_before is not None else max(0, affected - (affected - len(data)))
+            updated = len(data) - inserted
 
             # 记录版本与快照
             _create_version_with_snapshot(
                 conn,
                 action='import',
-                description=f"文件 {filename} 导入，新增 {inserted} 条记录",
+                description=f"文件 {filename} 导入，新增 {inserted} 条、更新 {updated} 条",
                 operator='数据导入',
                 delta_records=inserted
             )
@@ -940,7 +1092,7 @@ def import_cases():
         return jsonify({
             'message': 'success',
             'code': 200,
-            'data': {'inserted': inserted}
+            'data': {'inserted': inserted, 'updated': updated}
         })
     except Exception as e:
         print("导入病例数据失败：", e)
@@ -949,13 +1101,50 @@ def import_cases():
 
 @app.route('/data/export', methods=['GET'])
 def export_cases():
-    """导出病例数据，默认 CSV，可通过 format=excel 导出为 Excel，format=json 导出 JSON。"""
+    """导出病例数据，默认 CSV，支持 format=excel/json。
+
+    新增筛选参数（与 /data/import 模板一致）：
+      disease / gender / hospital / department / keyword / start_date / end_date
+    不传则导出全部。筛选在 SQL 层完成，避免全表拉到内存。
+    """
     fmt = (request.args.get('format') or 'csv').lower()
+    conn = None
     try:
-        conn = _get_db_conn()
+        where, params = [], []
+
+        def _arg(name):
+            return (request.args.get(name) or '').strip()
+
+        disease = _arg('disease')
+        gender = _arg('gender')
+        hospital = _arg('hospital')
+        department = _arg('department')
+        keyword = _arg('keyword')
+        start_date = _arg('start_date')
+        end_date = _arg('end_date')
+
+        if disease:
+            where.append("type = %s"); params.append(disease)
+        if gender:
+            where.append("gender = %s"); params.append(gender)
+        if hospital:
+            where.append("docHospital LIKE %s"); params.append(f"%{hospital}%")
+        if department:
+            where.append("department LIKE %s"); params.append(f"%{department}%")
+        if keyword:
+            where.append("(content LIKE %s OR docName LIKE %s)")
+            params.extend([f"%{keyword}%", f"%{keyword}%"])
+        if start_date:
+            where.append("`time` >= %s"); params.append(start_date)
+        if end_date:
+            where.append("`time` <= %s"); params.append(end_date)
+
         query = "SELECT id, " + ",".join(TEMPLATE_COLUMNS) + " FROM cases"
-        df = pd.read_sql(query, conn)
-        conn.close()
+        if where:
+            query += " WHERE " + " AND ".join(where)
+
+        conn = _get_db_conn()
+        df = pd.read_sql(query, conn, params=params)
 
         if fmt == 'excel':
             buffer = io.BytesIO()
@@ -995,6 +1184,9 @@ def export_cases():
     except Exception as e:
         print("导出病例数据失败：", e)
         return jsonify({'message': 'error', 'code': 500, 'data': {'error': str(e)}}), 500
+    finally:
+        if conn:
+            conn.close()
 
 
 @app.route('/data/versions', methods=['GET'])
@@ -1055,6 +1247,14 @@ def rollback_version(version_id):
 
         cursor.execute("SELECT COUNT(*) FROM cases")
         before_cnt = cursor.fetchone()[0] or 0
+
+        # P3-4: 回滚前先对当前状态建独立快照，保证回滚可逆（可从快照再恢复）
+        _create_version_with_snapshot(
+            conn,
+            action='pre_rollback',
+            description=f'回滚到版本 {version_id} 前的自动快照（当前 {before_cnt} 条），用于逆向恢复',
+            operator='系统'
+        )
 
         # 清空当前 cases
         cursor.execute("DELETE FROM cases")
@@ -2268,4 +2468,16 @@ def ai_report():
 
 
 if __name__ == '__main__':
-    app.run()
+    # 交通内核：服务启动即开启实时增量同步调度（每 5 秒消费一次队列表）
+    try:
+        from traffic.sync_service import sync_service as _traffic_sync
+        _traffic_sync.start_scheduler(interval_sec=5)
+        print("✅ 交通实时同步调度器已启动（5 秒轮询）")
+    except Exception as e:
+        print(f"⚠️ 交通实时同步调度器启动失败: {e}")
+
+    if traffic_socketio is not None:
+        traffic_socketio.run(app, host='0.0.0.0', port=5000,
+                             allow_unsafe_werkzeug=True, use_reloader=False)
+    else:
+        app.run()
