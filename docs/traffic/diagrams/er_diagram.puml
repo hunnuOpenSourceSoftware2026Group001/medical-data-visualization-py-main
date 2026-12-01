@@ -1,0 +1,95 @@
+@startuml 交通内核_ER图
+title 交通内核 ER 图（4 张交通表 + 原 cases，弱关联、无外键）
+
+entity "traffic_road_risk\n道路风险事实表\n99,973 行" as RISK {
+  * id : BIGINT <<PK>>
+  --
+  * record_key : VARCHAR(64) <<UK>>  '13特征MD5
+  * road_type : VARCHAR(20)
+  * num_lanes : TINYINT
+  * curvature : DECIMAL(6,3)
+  * speed_limit : SMALLINT
+  * lighting : VARCHAR(20)
+  * weather : VARCHAR(20)
+  * road_signs_present : TINYINT
+  * public_road : TINYINT
+  * time_of_day : VARCHAR(20)
+  * holiday : TINYINT
+  * school_season : TINYINT
+  * num_reported_accidents : SMALLINT
+  * accident_risk : DECIMAL(5,4)
+  source : VARCHAR(40)
+  batch_id : VARCHAR(64)
+  created_at : DATETIME
+  updated_at : DATETIME
+}
+
+entity "traffic_accident_sample\n事故预测样本表\n784 行" as SAMPLE {
+  * id : BIGINT <<PK>>
+  --
+  * record_key : VARCHAR(64) <<UK>>  '14字段MD5
+  weather : VARCHAR(30)
+  road_type : VARCHAR(30)
+  time_of_day : VARCHAR(20)
+  traffic_density : DECIMAL(4,2)
+  speed_limit : SMALLINT
+  number_of_vehicles : SMALLINT
+  driver_alcohol : TINYINT
+  accident_severity : VARCHAR(20)
+  road_condition : VARCHAR(30)
+  vehicle_type : VARCHAR(20)
+  driver_age : SMALLINT
+  driver_experience : SMALLINT
+  road_light_condition : VARCHAR(30)
+  accident : TINYINT
+  * data_quality : VARCHAR(20)
+  batch_id : VARCHAR(64)
+}
+
+entity "traffic_sync_log\n同步日志表\n4 行" as LOG {
+  * id : BIGINT <<PK>>
+  --
+  * batch_id : VARCHAR(64)
+  * dataset_code : VARCHAR(40)  'road_risk/accident_sample/mixed
+  * trigger_type : VARCHAR(20)  'startup/manual/scheduler
+  * status : VARCHAR(20)
+  source_count : INT
+  inserted : INT
+  updated : INT
+  failed : INT
+  duration_ms : INT
+  error_msg : VARCHAR(2048)
+  sync_time : DATETIME
+}
+
+entity "traffic_incoming\n实时增量队列表\n1 行(applied)" as INCOMING {
+  * id : BIGINT <<PK>>
+  --
+  * dataset_code : VARCHAR(40)
+  * payload : JSON
+  * record_key : VARCHAR(64)
+  * status : VARCHAR(20)  'pending/applied/failed
+  error_msg : VARCHAR(1024)
+  received_at : DATETIME
+  applied_at : DATETIME
+  <<UNIQUE(dataset_code, record_key)>>
+}
+
+entity "cases\n原医疗病例表\n328 行(不改)" as CASES {
+  * id : INT <<PK>>
+  --
+  type : VARCHAR(255)
+  gender : VARCHAR(255)
+  age : VARCHAR(255)
+  content : VARCHAR(2000)
+  detailUrl : VARCHAR(2555) <<UK>>
+  ...
+}
+
+' 弱关联（逻辑，无物理外键）
+INCOMING ||..o{ RISK : "消费后 upsert(record_key)"
+INCOMING ||..o{ SAMPLE : "消费后 upsert(record_key)"
+LOG }o..|| RISK : "记录批次(batch_id)"
+LOG }o..|| SAMPLE : "记录批次(batch_id)"
+CASES .. RISK : "同库不同业务域\n(无关联)"
+@enduml

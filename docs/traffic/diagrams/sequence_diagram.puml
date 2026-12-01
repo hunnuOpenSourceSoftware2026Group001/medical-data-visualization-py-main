@@ -1,0 +1,43 @@
+@startuml 交通数据实时更新_时序图
+title 交通数据实时更新链路（要求 2）
+
+actor "上游系统 / 前端表单" as Up
+participant "接口层\ntraffic_bp" as API
+participant "同步服务\nTrafficSyncService\n(单例)" as Svc
+database "队列表\ntraffic_incoming" as Q
+database "事实表\ntraffic_road_risk" as F
+database "日志表\ntraffic_sync_log" as L
+participant "WebSocket\n/ws/traffic" as WS
+participant "前端\n(Vue)" as FE
+
+== 推送入队 ==
+Up -> API : POST /traffic/sync/push {dataset_code, record}
+API -> Svc : push_incoming(dataset_code, record)
+Svc -> Svc : RoadRiskProcessor.clean/transform\n(生成 record_key = 13特征MD5)
+Svc -> Q : INSERT ... ON DUPLICATE KEY UPDATE (status=pending)
+Q --> Svc : ok
+Svc --> API : {status:'queued', record_key}
+API -> WS : emit('traffic_incoming')
+API --> Up : 200 {message,code,data}
+WS --> FE : traffic_incoming
+
+== 调度器消费（每 5 秒） ==
+loop 每 5 秒 interval_sec
+  Svc -> Q : SELECT ... FOR UPDATE SKIP LOCKED (status=pending)
+  Q --> Svc : 待处理记录
+  Svc -> F : INSERT ... ON DUPLICATE KEY UPDATE (upsert)
+  F --> Svc : ok
+  Svc -> Q : UPDATE status='applied', applied_at=NOW()
+  Svc -> L : INSERT (batch_id, trigger=scheduler, inserted/updated)
+end
+
+== 广播与刷新 ==
+Svc -> WS : emit('traffic_synced', stats)
+WS --> FE : traffic_synced
+FE -> API : GET /traffic/risk/list (刷新)
+API --> FE : {total, list[]}  (表中 99,972 -> 99,973)
+note over FE
+  实测：推送后 3 秒内
+  新记录自动出现在列表
+end note
+@enduml

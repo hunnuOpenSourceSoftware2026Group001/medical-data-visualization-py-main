@@ -1,0 +1,171 @@
+@startuml 交通道路风险系统_类图
+skinparam monochrome true
+hide empty members
+
+' ---------- 实体类（来自 4 张交通表 + 原 cases） ----------
+class RoadRisk {
+  +id: bigint
+  +record_key: string
+  +road_type: string
+  +num_lanes: tinyint
+  +curvature: decimal
+  +speed_limit: smallint
+  +lighting: string
+  +weather: string
+  +road_signs_present: tinyint
+  +public_road: tinyint
+  +time_of_day: string
+  +holiday: tinyint
+  +school_season: tinyint
+  +num_reported_accidents: smallint
+  +accident_risk: decimal
+  +source: string
+  +batch_id: string
+  +created_at: datetime
+  +updated_at: datetime
+}
+
+class AccidentSample {
+  +id: bigint
+  +record_key: string
+  +weather: string
+  +road_type: string
+  +time_of_day: string
+  +traffic_density: decimal
+  +speed_limit: smallint
+  +number_of_vehicles: smallint
+  +driver_alcohol: tinyint
+  +accident_severity: string
+  +road_condition: string
+  +vehicle_type: string
+  +driver_age: smallint
+  +driver_experience: smallint
+  +road_light_condition: string
+  +accident: tinyint
+  +data_quality: string
+  +batch_id: string
+}
+
+class SyncLog {
+  +id: bigint
+  +batch_id: string
+  +dataset_code: string
+  +trigger_type: string
+  +status: string
+  +source_count: int
+  +inserted: int
+  +updated: int
+  +failed: int
+  +duration_ms: int
+  +error_msg: string
+  +sync_time: datetime
+}
+
+class IncomingRecord {
+  +id: bigint
+  +dataset_code: string
+  +payload: json
+  +record_key: string
+  +status: string
+  +error_msg: string
+  +received_at: datetime
+  +applied_at: datetime
+}
+
+' ---------- 数据处理层（策略 + 模板方法 + 工厂） ----------
+abstract class BaseProcessor <<strategy>> {
+  +{abstract} dataset_code: string
+  +{abstract} table: string
+  +csv_path: string
+  +{abstract} read(): DataFrame
+  +{abstract} clean(df): DataFrame
+  +{abstract} transform(df): list
+  +process(batch_id): list
+}
+
+class RoadRiskProcessor <<strategy>> {
+  +dataset_code = 'road_risk'
+  +clean(df)
+  +transform(df)
+}
+
+class AccidentSampleProcessor <<strategy>> {
+  +dataset_code = 'accident_sample'
+  +clean(df)
+  +transform(df)
+}
+
+class "PROCESSORS\n(工厂字典)" as PROCESSORS {
+  +{dataset_code: 处理器类}
+}
+
+' ---------- 业务服务层（单例 + DAO） ----------
+class TrafficSyncService <<singleton,dao>> {
+  +{static} _instance
+  +{static} __new__()
+  +full_import(dataset_code, trigger): dict
+  +push_incoming(dataset_code, record): dict
+  +consume_incoming(limit, trigger): dict
+  +status(): dict
+  +start_scheduler(interval_sec): bool
+  +stop_scheduler(): bool
+  +write_log(...)
+  +{static} _normalize(row)
+}
+
+' ---------- 接口层（Blueprint + 观察者） ----------
+class "traffic_bp\nBlueprint(/traffic)" as TrafficBP <<interface>> {
+  +/stats
+  +/risk/list
+  +/sample/list
+  +/sync/status
+  +/sync/full
+  +/sync/push
+  +/sync/consume
+  +/scheduler/start
+  +/scheduler/stop
+}
+
+class "traffic_socketio\nSocketIO(/ws/traffic)" as TrafficWS <<observer>> {
+  +on(connect)
+  +emit(traffic_connected)
+  +emit(traffic_incoming)
+  +emit(traffic_synced)
+}
+
+' ---------- 复用：医疗分层（门面 + Repository/DAO + 单例） ----------
+class ApplicationFacade <<facade,singleton>> {
+  +{static} instance(): ApplicationFacade
+}
+
+class BaseRepository <<repository>> {
+  +list_all()
+  +get_by_id()
+  +insert()
+  +update()
+  +delete()
+  +group_count()
+}
+
+class Settings <<singleton>>
+class Database <<singleton>> {
+  +get_connection()
+  +initialize()
+}
+
+' ---------- 关系 ----------
+BaseProcessor <|-- RoadRiskProcessor
+BaseProcessor <|-- AccidentSampleProcessor
+PROCESSORS o-- BaseProcessor : 按 dataset_code 取
+TrafficSyncService --> PROCESSORS : 选用处理器
+TrafficSyncService ..> RoadRisk : upsert
+TrafficSyncService ..> AccidentSample : upsert
+TrafficSyncService ..> SyncLog : 写日志
+TrafficSyncService ..> IncomingRecord : 消费队列
+TrafficSyncService --> TrafficWS : 触发广播(观察者)
+TrafficBP --> TrafficSyncService : 调用
+TrafficBP --> TrafficWS : emit
+ApplicationFacade --> BaseRepository : 装配
+BaseRepository --> Database : 取连接
+Settings --> Database : 配置
+@enduml

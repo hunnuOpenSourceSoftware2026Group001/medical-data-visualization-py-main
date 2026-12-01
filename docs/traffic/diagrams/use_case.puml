@@ -1,0 +1,41 @@
+@startuml 交通道路风险系统_用例图
+left to right direction
+skinparam packageStyle rectangle
+skinparam actorStyle awesome
+
+actor "交通数据分析员" as Analyst
+actor "交通管理者/浏览用户" as Viewer
+actor "系统管理员" as Admin
+actor "上游数据源系统\n(模拟)" as Upstream
+actor "AI 问答用户" as AiUser
+actor "预测使用者" as PredUser
+actor "DeepSeek 大模型" as LLM
+
+rectangle "交通道路风险数据可视化与智能分析系统" {
+  usecase "UC1 道路风险查询\n(分页/天气/道路/最低风险筛选)" as UC1
+  usecase "UC2 交通数据可视化大屏\n(KPI/天气/光照/分布)" as UC2
+  usecase "UC3 实时数据更新\n(推送→队列→调度→入库→WS广播)" as UC3
+  usecase "UC4 道路风险与事故预测\n(风险值/事故概率/置信度)" as UC4
+  usecase "UC5 交通 AI 咨询\n(注入真实统计)" as UC5
+  usecase "UC6 同步状态与日志监控" as UC6
+  usecase "UC7 数据全量重导入(幂等)" as UC7
+  usecase "UC8 统一异常处理" as UC8
+}
+
+Analyst --> UC1
+Analyst --> UC2
+Viewer --> UC2
+Admin --> UC6
+Admin --> UC7
+Upstream --> UC3
+AiUser --> UC5
+PredUser --> UC4
+
+UC4 ..> UC1 : include(取相似风险记录)
+UC5 --> LLM : 调用(可降级)
+UC3 ..> UC6 : include(写同步日志)
+UC1 ..> UC8 : extend(异常)
+UC3 ..> UC8 : extend(异常)
+UC4 ..> UC8 : extend(异常)
+UC5 ..> UC8 : extend(异常)
+@enduml

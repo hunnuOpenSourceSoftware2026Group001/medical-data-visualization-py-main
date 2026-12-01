@@ -1,0 +1,36 @@
+@startuml 交通道路风险系统_部署图
+skinparam componentStyle rectangle
+
+node "用户浏览器\n(Vue 前端, 8080)" as Browser
+node "Web 服务器\n(Flask + SocketIO, 5000)" as WebServer {
+  component "traffic/api.py\nBlueprint /traffic\n+ SocketIO /ws/traffic" as TrafficApi
+  component "traffic/sync_service.py\nTrafficSyncService(单例)+调度器" as Sync
+  component "traffic/processor.py\n策略/工厂/模板方法" as Proc
+  component "app.py\n(主应用, 挂载交通蓝图)" as Main
+}
+database "MySQL 8.0\nmedicalinfo @ 3307" as MySQL {
+  component "traffic_road_risk (99,973)" as T1
+  component "traffic_accident_sample (784)" as T2
+  component "traffic_sync_log (4)" as T3
+  component "traffic_incoming (1)" as T4
+  component "cases (328, 原医疗表不改)" as T5
+}
+cloud "DeepSeek API\n(可选, 交通AI问答)" as LLM
+
+Browser --> WebServer : HTTP/JSON (/api → 5000)
+Browser --> WebServer : WebSocket\nws://localhost:5000/ws/traffic
+WebServer --> MySQL : utils/db_config.get_db_connection()
+TrafficApi --> Sync : 调用服务
+Sync --> Proc : 选用处理器清洗
+Sync --> MySQL : upsert / 写日志 / 读状态
+TrafficApi --> Browser : WS emit (traffic_synced)
+
+note right of Main
+  启动即开启 5 秒同步调度器
+  socketio.run(port=5000)
+end note
+note bottom of MySQL
+  交通表为新增，不改动 cases；
+  测试用隔离库 medicalinfo_test
+end note
+@enduml
