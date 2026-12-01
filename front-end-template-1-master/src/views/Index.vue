@@ -1,824 +1,1484 @@
 <template>
-  <div class="traffic-overview">
-    <div class="overview-toolbar">
-      <div class="toolbar-left">
-        <span class="badge-ws" :class="wsStatus">
-          <span class="dot"></span>
-          {{ wsStatusLabel }}
-        </span>
-        <span class="refresh-time" v-if="lastUpdated">
-          最近刷新：{{ lastUpdated }}
-        </span>
-        <span class="sync-notice" v-if="autoRefreshNotice">
-          {{ autoRefreshNotice }}
-        </span>
-      </div>
-      <div class="toolbar-right">
-        <el-button
-          size="small"
-          type="primary"
-          icon="el-icon-refresh"
-          :loading="loading"
-          @click="loadAll(false)"
-        >
-          刷新数据
-        </el-button>
-        <el-button
-          size="small"
-          plain
-          @click="$router.push('/realtime-push')"
-        >
-          前往实时推送演示
-        </el-button>
-      </div>
-    </div>
-
-    <div v-if="errorMessage" class="error-banner">
-      <span>{{ errorMessage }}</span>
-      <el-button size="mini" type="danger" plain @click="loadAll(false)">
-        重试
-      </el-button>
-    </div>
-
-    <!-- KPI 卡片 -->
-    <div class="kpi-grid" v-loading="loading">
-      <div class="kpi-card">
-        <div class="kpi-label">道路风险样本总量</div>
-        <div class="kpi-value">{{ formatNumber(stats.roadRiskTotal) }}</div>
-        <div class="kpi-sub">数据表：traffic_road_risk</div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-label">平均事故风险指数</div>
-        <div class="kpi-value highlight-warn">
-          {{ formatFixed(stats.avgRisk, 4) }}
-        </div>
-        <div class="kpi-sub">
-          区间：{{ formatFixed(stats.minRisk, 2) }} ~ {{ formatFixed(stats.maxRisk, 2) }}
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-label">事故预测样本 / 事故率</div>
-        <div class="kpi-value highlight-accent">
-          {{ formatNumber(stats.sampleTotal) }}
-          <span class="kpi-unit">
-            ({{ (Number(stats.accidentRate || 0) * 100).toFixed(2) }}%)
-          </span>
-        </div>
-        <div class="kpi-sub">
-          正样本（发生事故）：{{ formatNumber(stats.accidentCount) }} 条
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-label">实时同步调度状态</div>
-        <div class="kpi-value" :class="syncRunning ? 'highlight-ok' : 'highlight-muted'">
-          {{ syncRunning ? '运行中' : '待机' }}
-        </div>
-        <div class="kpi-sub">
-          待处理队列：{{ pendingIncomingCount }} 条 · 同步日志 {{ recentLogs.length }} 条
-        </div>
-      </div>
-    </div>
-
-    <!-- 2x2 图表与兼容槽位 -->
-    <div class="charts-grid">
-      <div class="panel-card">
-        <div class="panel-header">
-          <h3>不同天气条件平均事故风险</h3>
-          <span class="panel-tag">/traffic/stats · byWeather</span>
-        </div>
-        <div ref="weatherChart" class="chart-box"></div>
-      </div>
-
-      <div class="panel-card">
-        <div class="panel-header">
-          <h3>不同道路类型平均事故风险</h3>
-          <span class="panel-tag">/traffic/stats · byRoadType</span>
-        </div>
-        <div ref="roadTypeChart" class="chart-box"></div>
-      </div>
-
-      <!-- 前向兼容槽位 A：有 byLighting 画光照对比图，否则展示高风险路段 Top 8 -->
-      <div class="panel-card">
-        <div class="panel-header">
-          <h3>{{ hasLightingData ? '不同光照条件平均事故风险' : '高风险路段 Top 8 实时监控' }}</h3>
-          <span class="panel-tag">
-            {{ hasLightingData ? '/traffic/stats · byLighting' : '/traffic/risk/list · TOP 8' }}
-          </span>
-        </div>
-        <div v-if="hasLightingData" ref="lightingChart" class="chart-box"></div>
-        <div v-else class="top-table-wrap">
-          <el-table
-            :data="topRiskList"
-            size="mini"
-            class="dark-table"
-            max-height="290"
-            empty-text="暂无高风险路段数据"
-          >
-            <el-table-column prop="id" label="ID" width="76" />
-            <el-table-column prop="road_type" label="道路类型" width="90">
-              <template slot-scope="{ row }">{{ translateRoadType(row.road_type) }}</template>
-            </el-table-column>
-            <el-table-column prop="weather" label="天气" width="76">
-              <template slot-scope="{ row }">{{ translateWeather(row.weather) }}</template>
-            </el-table-column>
-            <el-table-column prop="lighting" label="光照" width="76">
-              <template slot-scope="{ row }">{{ translateLighting(row.lighting) }}</template>
-            </el-table-column>
-            <el-table-column prop="speed_limit" label="限速" width="66" />
-            <el-table-column prop="curvature" label="曲率" width="72">
-              <template slot-scope="{ row }">{{ formatFixed(row.curvature, 2) }}</template>
-            </el-table-column>
-            <el-table-column prop="accident_risk" label="风险值" width="88">
-              <template slot-scope="{ row }">
-                <span class="risk-pill" :class="riskClass(row.accident_risk)">
-                  {{ formatFixed(row.accident_risk, 4) }}
-                </span>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-      </div>
-
-      <!-- 前向兼容槽位 B：有 riskLevels 画风险分档图，否则展示实时同步日志概览 -->
-      <div class="panel-card">
-        <div class="panel-header">
-          <h3>{{ normalizedRiskLevels.length ? '道路风险分档分布' : '实时同步日志与数据概览' }}</h3>
-          <span class="panel-tag">
-            {{ normalizedRiskLevels.length ? '/traffic/stats · riskLevels' : '/traffic/stats · sync' }}
-          </span>
-        </div>
-        <div v-if="normalizedRiskLevels.length" ref="riskLevelChart" class="chart-box"></div>
-        <div v-else class="sync-overview">
-          <div class="sync-summary-row">
-            <div class="summary-item">
-              <span class="label">数据链路</span>
-              <span class="val">push → 队列 → 消费入库 → WS 广播</span>
+  <div class="home">
+    <transition name="fade" mode="out-in">
+      <dv-loading v-if="!config4.data.length">Loading...</dv-loading>
+      <dv-border-box-10 class="outer-border">
+        <div class="naca">
+          <div class="index-header" style="margin-top: 5px">
+            <div>
+              <dv-decoration-10
+                style="width: 450px; height: 1px; margin-bottom: 45px"
+              />
+              <dv-decoration-8
+                style="width: 180px; height: 50px"
+                :color="['#568aea', '#000000']"
+              />
+              <div
+                style="
+                  width: 150px;
+                  color: #eeecec;
+                  font-size: 18px;
+                  padding: 0 15px;
+                  font-weight: bold;
+                "
+              >
+                可视化平台
+              </div>
+              <dv-decoration-8
+                :reverse="true"
+                style="width: 180px; height: 50px"
+                :color="['#568aea', '#000000']"
+              />
+              <dv-decoration-10
+                style="
+                  width: 450px;
+                  height: 1px;
+                  transform: rotateY(180deg);
+                  margin-bottom: 45px;
+                "
+              />
             </div>
-            <div class="summary-item">
-              <span class="label">最近同步批次</span>
-              <span class="val">{{ latestLog ? latestLog.batch_id : '暂无记录' }}</span>
+            <dv-decoration-5
+              style="width: 10%; height: 20px"
+              :color="['#568aea', '#000000']"
+            />
+          </div>
+
+          <!-- 筛选与控制区域，仅前端过滤与交互（自定义下拉 + 复选框） -->
+          <div class="filter-bar" @click="closeDropdown">
+            <!-- 年龄多选下拉 -->
+            <div class="filter-group filter-dropdown">
+              <div class="filter-header" @click.stop="toggleDropdown('age')">
+                <span class="filter-label">年龄:</span>
+                <div class="filter-display">{{ getDisplayText('age') }}</div>
+                <span class="filter-arrow">▼</span>
+              </div>
+              <div class="filter-panel" v-if="openDropdown === 'age'">
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    :checked="filters.age.length === 0"
+                    @click.stop
+                    @change.stop="setAll('age')"
+                  />
+                  全部
+                </label>
+                <label
+                  v-for="item in ageOptions"
+                  :key="item.value"
+                  class="filter-panel-item"
+                >
+                  <input
+                    type="checkbox"
+                    :value="item.value"
+                    :checked="filters.age.includes(item.value)"
+                    @click.stop
+                    @change.stop="toggleOption('age', item.value)"
+                  />
+                  {{ item.label }}
+                </label>
+              </div>
+            </div>
+
+            <!-- 性别多选下拉 -->
+            <div class="filter-group filter-dropdown">
+              <div class="filter-header" @click.stop="toggleDropdown('gender')">
+                <span class="filter-label">性别:</span>
+                <div class="filter-display">{{ getDisplayText('gender') }}</div>
+                <span class="filter-arrow">▼</span>
+              </div>
+              <div class="filter-panel" v-if="openDropdown === 'gender'">
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    :checked="filters.gender.length === 0"
+                    @click.stop
+                    @change.stop="setAll('gender')"
+                  />
+                  全部
+                </label>
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    value="男"
+                    :checked="filters.gender.includes('男')"
+                    @click.stop
+                    @change.stop="toggleOption('gender', '男')"
+                  />
+                  男
+                </label>
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    value="女"
+                    :checked="filters.gender.includes('女')"
+                    @click.stop
+                    @change.stop="toggleOption('gender', '女')"
+                  />
+                  女
+                </label>
+              </div>
+            </div>
+
+            <!-- 疾病类型多选下拉 -->
+            <div class="filter-group filter-dropdown">
+              <div class="filter-header" @click.stop="toggleDropdown('disease')">
+                <span class="filter-label">疾病类型:</span>
+                <div class="filter-display long-display">{{ getDisplayText('disease') }}</div>
+                <span class="filter-arrow">▼</span>
+              </div>
+              <div class="filter-panel" v-if="openDropdown === 'disease'">
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    :checked="filters.disease.length === 0"
+                    @click.stop
+                    @change.stop="setAll('disease')"
+                  />
+                  全部
+                </label>
+                <label
+                  v-for="item in diseaseOptions"
+                  :key="item"
+                  class="filter-panel-item"
+                >
+                  <input
+                    type="checkbox"
+                    :value="item"
+                    :checked="filters.disease.includes(item)"
+                    @click.stop
+                    @change.stop="toggleOption('disease', item)"
+                  />
+                  {{ item }}
+                </label>
+              </div>
+            </div>
+
+            <!-- 时间多选下拉 -->
+            <div class="filter-group filter-dropdown">
+              <div class="filter-header" @click.stop="toggleDropdown('time')">
+                <span class="filter-label">时间:</span>
+                <div class="filter-display">{{ getDisplayText('time') }}</div>
+                <span class="filter-arrow">▼</span>
+              </div>
+              <div class="filter-panel" v-if="openDropdown === 'time'">
+                <label class="filter-panel-item">
+                  <input
+                    type="checkbox"
+                    :checked="filters.time.length === 0"
+                    @click.stop
+                    @change.stop="setAll('time')"
+                  />
+                  全部
+                </label>
+                <label
+                  v-for="item in timeOptions"
+                  :key="item"
+                  class="filter-panel-item"
+                >
+                  <input
+                    type="checkbox"
+                    :value="item"
+                    :checked="filters.time.includes(item)"
+                    @click.stop
+                    @change.stop="toggleOption('time', item)"
+                  />
+                  {{ item }}
+                </label>
+              </div>
+            </div>
+
+            <button class="filter-reset" @click="resetFilters">重置筛选</button>
+            <button class="fullscreen-btn" @click="toggleFullScreen">
+              {{ isFullscreen ? '退出全屏' : '全屏展示' }}
+            </button>
+          </div>
+
+          <div class="index-content">
+            <div class="left">
+              <div class="left-1">
+                <!-- 顶部年龄饼图略微缩小，给下方留空间 -->
+                <dv-border-box-12
+                  ><div style="padding: 6px 8px 0 8px; height: 100%">
+                    <div class="title" style="margin-top: 0">
+                      各年龄段患病占比
+                    </div>
+
+                    <div
+                      ref="firstMain"
+                      style="width: 100%; height: 180px"
+                    ></div></div
+                ></dv-border-box-12>
+                <dv-border-box-8
+                  ><div style="padding: 8px 8px 10px 8px; height: 100%">
+                    <div class="title" style="margin-top: 2px">
+                      疾病类型分布
+                    </div>
+                    <dv-capsule-chart
+                      :config="config1"
+                      style="width: 95%; height: 180px"
+                    /></div
+                ></dv-border-box-8>
+
+                <!-- 病例列表整体上移，保证完全落在外框之内 -->
+                <dv-border-box-3
+                  ><div style="padding: 8px 12px 10px 12px; height: 100%">
+                    <div class="title" style="margin-top: 8px">病例列表</div>
+                    <!-- <div ref="timeZhou" style="width: 100%; height: 350px"></div> -->
+                    <div class="row_list" style="">
+                      <ul class="cases_list">
+                        <li style="font-size: 15px">
+                          <div>编号</div>
+                          <div>求诊类型</div>
+                          <div>性别</div>
+                          <div>年龄</div>
+                          <div>身高</div>
+                          <div>体重</div>
+                          <div>患病时长</div>
+                        </li>
+                        <li v-for="cases in casesData">
+                          <div>{{ cases[0] }}</div>
+                          <div>{{ cases[1] }}</div>
+                          <div>{{ cases[2] }}</div>
+                          <div>{{ cases[3] }}</div>
+                          <div>{{ cases[10] }}</div>
+                          <div>{{ cases[11] }}</div>
+                          <div>{{ cases[12] }}</div>
+                        </li>
+                      </ul>
+                    </div>
+                  </div></dv-border-box-3
+                >
+              </div>
+            </div>
+            <div class="cents">
+              <!-- 上半部分整体稍微下移一点 -->
+              <div class="above" style="margin-top: 6px">
+                <div class="aboveOne">
+                  <div
+                    style="
+                      padding: 10px 25px 0 25px;
+                      width: 100%;
+                      box-sizing: border-box;
+                    "
+                  >
+                    <div class="title">疾病数据信息</div>
+                    <div
+                      style="
+                        display: flex;
+                        flex-direction: column;
+                        width: 100%;
+                        height: 150px;
+                        color: #eeecec;
+                      "
+                    >
+                      <div style="display: flex; flex: 1">
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            数据数量:{{ centerData.maxNum }}
+                          </div></dv-decoration-11
+                        >
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            最多疾病类型:{{ centerData.maxType }}
+                          </div></dv-decoration-11
+                        >
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            求诊最多科室:{{ centerData.maxDep }}
+                          </div></dv-decoration-11
+                        >
+                      </div>
+                      <div style="display: flex; flex: 1">
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            最大患者年龄:{{ centerData.maxAge }}
+                          </div></dv-decoration-11
+                        >
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            最小患者年龄:{{ centerData.minAge }}
+                          </div></dv-decoration-11
+                        >
+                        <dv-decoration-11
+                          style="height: 60px; text-align: center"
+                          ><div style="flex: 1">
+                            热门医院:{{ centerData.maxHos }}
+                          </div></dv-decoration-11
+                        >
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    style="
+                      padding: 5px 25px 10px 25px;
+                      width: 100%;
+                      box-sizing: border-box;
+                    "
+                  >
+                    <div class="title" style="margin-top: 0">
+                      男女性别患病对比
+                    </div>
+                    <div class="content">
+                      <dv-active-ring-chart
+                        :config="config3"
+                        style="width: 150px; height: 100px"
+                      />
+                      <dv-water-level-pond
+                        :config="config4"
+                        style="width: 100px; height: 90px"
+                      />
+                      <dv-active-ring-chart
+                        :config="config3"
+                        style="width: 150px; height: 100px"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div class="aboveTwo">
+                  <dv-border-box-9 :color="['#568aea']">
+                    <div style="padding: 10px; height: 100%">
+                      <div class="title" style="margin-top: 5px">
+                        医院科室环形图
+                      </div>
+                      <div
+                        id="secondMian"
+                        style="width: 100%; height: 160px"
+                      ></div></div
+                  ></dv-border-box-9>
+                  <dv-border-box-1
+                    ><div style="padding: 8px; height: 100%">
+                      <div class="title" style="margin-top: 5px">
+                        疾病关键词云图
+                      </div>
+                      <div
+                        ref="thirdMain"
+                        style="width: 100%; height: 140px"
+                      ></div></div
+                  ></dv-border-box-1>
+                </div>
+              </div>
+              <!-- 下半部分与左侧病例列表底部基本对齐 -->
+              <div class="below" style="margin-top: 4px">
+                <dv-border-box-13>
+                  <div style="padding: 7px">
+                    <div class="title" style="margin-top: 5px">
+                      患病身高体重平均数图
+                      <div class="height-weight-note">
+                        注：仅统计身高和体重信息齐全的病例
+                      </div>
+                    </div>
+                    <div
+                      ref="lastMain"
+                      style="width: 100%; height: 260px; margin-top: 10px"
+                    ></div>
+                  </div>
+                </dv-border-box-13>
+              </div>
             </div>
           </div>
-          <div class="log-list" v-if="recentLogs.length">
-            <div class="log-item" v-for="(log, idx) in recentLogs.slice(0, 6)" :key="idx">
-              <span class="log-badge" :class="log.status === 'success' ? 'ok' : 'warn'">
-                {{ log.status || 'done' }}
-              </span>
-              <span class="log-dataset">{{ log.dataset_code || 'road_risk' }}</span>
-              <span class="log-counts">
-                新增 {{ log.inserted !== undefined ? log.inserted : (log.rows_inserted || 0) }} / 更新 {{ log.updated !== undefined ? log.updated : (log.rows_updated || 0) }}
-              </span>
-              <span class="log-time">{{ log.sync_time || log.finished_at || log.started_at || '' }}</span>
-            </div>
-          </div>
-          <div v-else class="empty-sync">暂无同步日志记录</div>
         </div>
-      </div>
-    </div>
+      </dv-border-box-10>
+    </transition>
   </div>
 </template>
 
 <script>
-import * as echarts from 'echarts'
-import { createTrafficSyncClient } from '../utils/trafficSync'
+import $ from "jquery";
+import LeftTop from "@/components/LeftTop.vue";
+function formatter(number) {
+  const numbers = number.toString().split("").reverse();
+  const segs = [];
 
-const WEATHER_LABELS = {
-  rainy: '雨天 (rainy)',
-  foggy: '雾天 (foggy)',
-  clear: '晴天 (clear)',
+  while (numbers.length) segs.push(numbers.splice(0, 3).join(""));
+
+  return segs.join(",").split("").reverse().join("");
 }
-
-const ROAD_LABELS = {
-  urban: '城市道路',
-  highway: '高速公路',
-  rural: '乡村道路',
-}
-
-const LIGHTING_LABELS = {
-  night: '夜间',
-  dim: '昏暗',
-  daylight: '白天',
-}
-
 export default {
-  name: 'TrafficOverview',
+  name: "Index",
   data() {
     return {
-      loading: false,
-      errorMessage: '',
-      lastUpdated: '',
-      autoRefreshNotice: '',
-      wsStatus: 'disconnected',
-      stats: {
-        roadRiskTotal: 0,
-        avgRisk: 0,
-        minRisk: 0,
-        maxRisk: 0,
-        sampleTotal: 0,
-        accidentCount: 0,
-        accidentRate: 0,
-        byWeather: [],
-        byRoadType: [],
-        byLighting: [],
-        riskLevels: null,
-        sync: {},
+      // 原始病例数据与过滤后数据
+      allCasesData: [],
+      currentIndex: 0,
+      pieData: [],
+      casesData: [],
+      centerData: {
+        maxNum: "",
+        maxType: "",
+        maxDep: "",
+        maxHos: "",
+        maxAge: "",
+        minAge: "",
       },
-      topRiskList: [],
-      charts: {
-        weather: null,
-        roadType: null,
-        lighting: null,
-        riskLevel: null,
+      wordData: "",
+      circleData: "",
+      lastData: {},
+      // 疾病类型分布：完整数据及滚动窗口控制
+      fullDiseaseStats: [],
+      diseaseScrollIndex: 0,
+      diseaseWindowSize: 6,
+      // 前端筛选条件（多选，空数组表示“全部”）
+      filters: {
+        age: [],
+        gender: [],
+        disease: [],
+        time: [],
       },
-      syncClient: null,
-      noticeTimer: null,
-    }
-  },
-  computed: {
-    wsStatusLabel() {
-      if (this.wsStatus === 'connected') return 'WS 实时通道已连接'
-      if (this.wsStatus === 'connecting') return 'WS 连接中...'
-      return 'WS 未连接（支持手动刷新）'
-    },
-    syncRunning() {
-      const sync = this.stats.sync || {}
-      return Boolean(
-        sync.scheduler_running !== undefined ? sync.scheduler_running : sync.running
-      )
-    },
-    pendingIncomingCount() {
-      const sync = this.stats.sync || {}
-      if (sync.pending !== undefined) return sync.pending
-      return sync.pending_incoming || 0
-    },
-    recentLogs() {
-      return (this.stats.sync && this.stats.sync.recent_logs) || []
-    },
-    latestLog() {
-      return this.recentLogs.length ? this.recentLogs[0] : null
-    },
-    hasLightingData() {
-      return Array.isArray(this.stats.byLighting) && this.stats.byLighting.length > 0
-    },
-    normalizedRiskLevels() {
-      return this.normalizeRiskLevels(this.stats.riskLevels)
-    },
-  },
-  mounted() {
-    this.loadAll(false)
-    this.initSyncClient()
-    window.addEventListener('resize', this.handleResize)
-  },
-  beforeDestroy() {
-    window.removeEventListener('resize', this.handleResize)
-    if (this.syncClient) {
-      this.syncClient.disconnect()
-      this.syncClient = null
-    }
-    if (this.noticeTimer) {
-      clearTimeout(this.noticeTimer)
-    }
-    Object.keys(this.charts).forEach((key) => {
-      if (this.charts[key]) {
-        this.charts[key].dispose()
-        this.charts[key] = null
-      }
-    })
+      ageOptions: [
+        { value: "0-10", label: "0-10岁" },
+        { value: "10-20", label: "10-20岁" },
+        { value: "20-30", label: "20-30岁" },
+        { value: "30-40", label: "30-40岁" },
+        { value: "40-50", label: "40-50岁" },
+        { value: "50-60", label: "50-60岁" },
+        { value: "60+", label: "60岁以上" },
+      ],
+      diseaseOptions: [],
+      timeOptions: [],
+      isFullscreen: false,
+      openDropdown: null,
+      config1: {},
+      config2: {
+        lineWidth: 20,
+        radius: "50%",
+        activeRadius: "60%",
+        activeTimeGap: 2000,
+        digitalFlopStyle: {
+          fontSize: 13,
+        },
+        data: [{ name: "demo", value: 1 }],
+      },
+      config3: {
+        lineWidth: 20,
+        radius: "50%",
+        activeRadius: "60%",
+        activeTimeGap: 2000,
+        digitalFlopStyle: {
+          fontSize: 13,
+        },
+        data: [],
+      },
+      config4: {
+        data: [],
+        shape: "roundRect",
+      },
+    };
   },
   methods: {
-    normalizeRiskLevels(raw) {
-      if (!raw) return []
-      if (Array.isArray(raw)) {
-        return raw
-          .filter((item) => item && item.name !== undefined)
-          .map((item) => ({
-            name: String(item.name),
-            value: Number(item.value || 0),
-          }))
-      }
-      if (typeof raw === 'object') {
-        const map = { low: '低风险 (<0.3)', medium: '中风险 (0.3~0.7)', high: '高风险 (≥0.7)' }
-        return Object.keys(raw).map((k) => ({
-          name: map[k] || k,
-          value: Number(raw[k] || 0),
-        }))
-      }
-      return []
+    // 计算年龄分段
+    getAgeBucket(age) {
+      const n = Number(age);
+      if (Number.isNaN(n)) return null;
+      if (n < 10) return "0-10";
+      if (n < 20) return "10-20";
+      if (n < 30) return "20-30";
+      if (n < 40) return "30-40";
+      if (n < 50) return "40-50";
+      if (n < 60) return "50-60";
+      return "60+";
     },
-    initSyncClient() {
-      this.syncClient = createTrafficSyncClient({
-        http: this.$http,
-        onStatusChange: (status) => {
-          this.wsStatus = status
-        },
-        onDataUpdated: () => {
-          this.loadAll(true)
-        },
-      })
-      this.syncClient.connect()
+    // 应用筛选并重算前端各图表数据
+    applyFilters() {
+      if (!this.allCasesData || !this.allCasesData.length) return;
+      const { age, gender, disease, time } = this.filters;
+      const filtered = this.allCasesData.filter((row) => {
+        const rowAgeBucket = this.getAgeBucket(row[3]);
+        const rowGender = row[2];
+        const rowDisease = row[1];
+        const rowTime = row[4];
+
+        if (age.length && !age.includes(rowAgeBucket)) return false;
+        if (gender.length && !gender.includes(rowGender)) return false;
+        if (disease.length && !disease.includes(rowDisease)) return false;
+        if (time.length && !time.includes(rowTime)) return false;
+        return true;
+      });
+
+      this.casesData = filtered;
+      this.rebuildStatsFromCases(filtered);
+
+      // 立即刷新一次图表（后续还有定时动画）
+      this.setPieData();
+      this.setConfig1();
+      this.setCircleData();
+      this.setWordData();
+      this.setLastData();
     },
-    async loadAll(isAuto) {
-      this.loading = true
-      this.errorMessage = ''
-      try {
-        const [statsRes, listRes] = await Promise.all([
-          this.$http.get('/traffic/stats'),
-          this.$http.get('/traffic/risk/list', { params: { page: 1, page_size: 8 } }),
-        ])
-        if (statsRes && statsRes.code === 200 && statsRes.data) {
-          this.stats = Object.assign(
-            {
-              roadRiskTotal: 0,
-              avgRisk: 0,
-              minRisk: 0,
-              maxRisk: 0,
-              sampleTotal: 0,
-              accidentCount: 0,
-              accidentRate: 0,
-              byWeather: [],
-              byRoadType: [],
-              byLighting: [],
-              riskLevels: null,
-              sync: {},
-            },
-            statsRes.data
-          )
-          if (this.syncClient) {
-            this.syncClient.seedBaseline(this.stats)
-            this.syncClient.setSchedulerActive(this.syncRunning)
-          }
-        } else {
-          throw new Error((statsRes && statsRes.message) || '获取交通统计失败')
+    // 从病例列表重建统计数据（不动后端）
+    rebuildStatsFromCases(casesList) {
+      // 中心统计
+      this.centerData.maxNum = casesList.length;
+      let maxAge = 0;
+      let minAge = 200;
+      const typeCount = {};
+      const depCount = {};
+      const hosCount = {};
+
+      casesList.forEach((c) => {
+        const type = c[1];
+        const dep = c[8];
+        const hos = c[7];
+        const age = Number(c[3]);
+        if (!Number.isNaN(age)) {
+          if (age > maxAge) maxAge = age;
+          if (age < minAge) minAge = age;
         }
+        typeCount[type] = (typeCount[type] || 0) + 1;
+        depCount[dep] = (depCount[dep] || 0) + 1;
+        hosCount[hos] = (hosCount[hos] || 0) + 1;
+      });
+      this.centerData.maxAge = maxAge || "";
+      this.centerData.minAge = minAge === 200 ? "" : minAge;
 
-        if (listRes && listRes.code === 200 && listRes.data) {
-          this.topRiskList = listRes.data.list || []
+      const sortByValueDesc = (obj) =>
+        Object.entries(obj).sort((a, b) => b[1] - a[1]);
+
+      const typeSort = sortByValueDesc(typeCount);
+      const depSort = sortByValueDesc(depCount);
+      const hosSort = sortByValueDesc(hosCount);
+      this.centerData.maxType = typeSort[0] ? typeSort[0][0] : "";
+      this.centerData.maxDep = depSort[0] ? depSort[0][0] : "";
+      this.centerData.maxHos = hosSort[0] ? hosSort[0][0] : "";
+
+      // 年龄占比
+      const ageDic = {
+        "0-10岁": 0,
+        "10-20岁": 0,
+        "20-30岁": 0,
+        "30-40岁": 0,
+        "40-50岁": 0,
+        "50-60岁": 0,
+        "60岁以上": 0,
+      };
+      casesList.forEach((c) => {
+        const bucket = this.getAgeBucket(c[3]);
+        if (!bucket) return;
+        if (bucket === "0-10") ageDic["0-10岁"]++;
+        else if (bucket === "10-20") ageDic["10-20岁"]++;
+        else if (bucket === "20-30") ageDic["20-30岁"]++;
+        else if (bucket === "30-40") ageDic["30-40岁"]++;
+        else if (bucket === "40-50") ageDic["40-50岁"]++;
+        else if (bucket === "50-60") ageDic["50-60岁"]++;
+        else ageDic["60岁以上"]++;
+      });
+      this.pieData = Object.keys(ageDic).map((k) => ({
+        name: k,
+        value: ageDic[k],
+      }));
+
+      // 疾病类型分布：保留完整列表，具体展示由滚动窗口控制
+      const typeEntries = Object.entries(typeCount);
+      this.fullDiseaseStats = typeEntries.map(([k, v]) => ({
+        name: k,
+        value: v,
+      }));
+      // 每次重建统计时，从头开始滚动
+      this.diseaseScrollIndex = 0;
+
+      // 性别相关
+      const boyDic = {};
+      const girlDic = {};
+      let boyNum = 0;
+      let girlNum = 0;
+      casesList.forEach((c) => {
+        const type = c[1];
+        if (c[2] === "男") {
+          boyNum++;
+          boyDic[type] = (boyDic[type] || 0) + 1;
+        } else if (c[2] === "女") {
+          girlNum++;
+          girlDic[type] = (girlDic[type] || 0) + 1;
         }
+      });
+      const boyList = Object.entries(boyDic).map(([k, v]) => ({
+        name: k,
+        value: v,
+      }));
+      const girlList = Object.entries(girlDic).map(([k, v]) => ({
+        name: k,
+        value: v,
+      }));
+      const ratioData = [];
+      const totalNum = casesList.length || 1;
+      const boyRatio = Math.round((boyNum / totalNum) * 100);
+      const girlRatio = Math.round((girlNum / totalNum) * 100);
+      ratioData.push(girlRatio);
+      ratioData.push(boyRatio);
+      this.config2.data = boyList;
+      this.config3.data = girlList;
+      this.config4.data = ratioData;
 
-        this.lastUpdated = this.formatNow()
-        if (isAuto) {
-          this.showAutoNotice('检测到数据库实时更新，大屏数据已自动刷新')
+      // 科室环形图
+      this.circleData = Object.entries(depCount).map(([k, v]) => ({
+        name: k,
+        value: v,
+      }));
+
+      // 关键词云图（这里简单使用疾病类型频次）
+      this.wordData = this.fullDiseaseStats;
+
+      // 身高体重平均值图
+      const dataDic = {};
+      casesList.forEach((c) => {
+        const type = c[1];
+        const height = Number(c[10]);
+        const weight = Number(c[11]);
+        // 仅统计身高和体重都为有效正数的病例
+        if (
+          Number.isNaN(height) ||
+          Number.isNaN(weight) ||
+          height <= 0 ||
+          weight <= 0
+        ) {
+          return;
         }
-        this.$nextTick(() => {
-          this.renderCharts()
-        })
-      } catch (err) {
-        this.errorMessage = `数据加载失败：${(err && err.message) || '请确认 Flask 后端（5000 端口）与 MySQL 已启动'}`
-      } finally {
-        this.loading = false
+        if (!dataDic[type]) {
+          dataDic[type] = { sumH: 0, sumW: 0, cnt: 0 };
+        }
+        dataDic[type].sumH += height;
+        dataDic[type].sumW += weight;
+        dataDic[type].cnt += 1;
+      });
+      const xData = [];
+      const y1Data = [];
+      const y2Data = [];
+      Object.entries(dataDic).forEach(([k, v]) => {
+        xData.push(k);
+        y1Data.push(v.cnt ? Math.round(v.sumH / v.cnt) : 0);
+        y2Data.push(v.cnt ? Math.round(v.sumW / v.cnt) : 0);
+      });
+      this.lastData = { xData, y1Data, y2Data };
+    },
+    // 过滤条件变更
+    handleFilterChange() {
+      this.applyFilters();
+    },
+    resetFilters() {
+      this.filters = {
+        age: [],
+        gender: [],
+        disease: [],
+        time: [],
+      };
+      this.applyFilters();
+    },
+    // “全部”按钮：清空对应维度的选中项
+    setAll(field) {
+      if (this.filters[field]) {
+        this.filters[field] = [];
+        this.applyFilters();
       }
     },
-    showAutoNotice(text) {
-      this.autoRefreshNotice = text
-      if (this.noticeTimer) clearTimeout(this.noticeTimer)
-      this.noticeTimer = setTimeout(() => {
-        this.autoRefreshNotice = ''
-      }, 5000)
+    // 多选项勾选/取消
+    toggleOption(field, value) {
+      const arr = this.filters[field] || [];
+      const idx = arr.indexOf(value);
+      if (idx === -1) {
+        this.$set(this.filters, field, [...arr, value]);
+      } else {
+        const copy = [...arr];
+        copy.splice(idx, 1);
+        this.$set(this.filters, field, copy);
+      }
+      this.applyFilters();
     },
-    renderCharts() {
-      this.renderBarChart(
-        'weather',
-        this.$refs.weatherChart,
-        (this.stats.byWeather || []).map((i) => ({
-          name: WEATHER_LABELS[i.name] || i.name,
-          value: Number(i.value || 0),
-        })),
-        ['#38bdf8', '#f59e0b', '#34d399']
-      )
-
-      this.renderBarChart(
-        'roadType',
-        this.$refs.roadTypeChart,
-        (this.stats.byRoadType || []).map((i) => ({
-          name: ROAD_LABELS[i.name] || i.name,
-          value: Number(i.value || 0),
-        })),
-        ['#818cf8', '#22d3ee', '#fb7185']
-      )
-
-      if (this.hasLightingData && this.$refs.lightingChart) {
-        this.renderBarChart(
-          'lighting',
-          this.$refs.lightingChart,
-          this.stats.byLighting.map((i) => ({
-            name: LIGHTING_LABELS[i.name] || i.name,
-            value: Number(i.value || 0),
-          })),
-          ['#f43f5e', '#f59e0b', '#38bdf8']
-        )
+    // 显示当前选中项的文本
+    getDisplayText(field) {
+      const arr = this.filters[field] || [];
+      if (!arr.length) return "全部";
+      if (field === "age") {
+        const labelMap = this.ageOptions.reduce((m, cur) => {
+          m[cur.value] = cur.label;
+          return m;
+        }, {});
+        return arr.map((v) => labelMap[v] || v).join("、");
       }
+      return arr.join("、");
+    },
+    // 下拉开关
+    toggleDropdown(field) {
+      this.openDropdown = this.openDropdown === field ? null : field;
+    },
+    // 关闭下拉
+    closeDropdown() {
+      this.openDropdown = null;
+    },
+    // 全屏控制
+    toggleFullScreen() {
+      const doc = window.document;
+      const docEl = doc.documentElement;
+      const requestFullScreen =
+        docEl.requestFullscreen ||
+        docEl.mozRequestFullScreen ||
+        docEl.webkitRequestFullScreen ||
+        docEl.msRequestFullscreen;
+      const cancelFullScreen =
+        doc.exitFullscreen ||
+        doc.mozCancelFullScreen ||
+        doc.webkitExitFullscreen ||
+        doc.msExitFullscreen;
 
-      if (this.normalizedRiskLevels.length && this.$refs.riskLevelChart) {
-        this.renderPieChart('riskLevel', this.$refs.riskLevelChart, this.normalizedRiskLevels)
+      if (!doc.fullscreenElement && requestFullScreen) {
+        requestFullScreen.call(docEl);
+        this.isFullscreen = true;
+      } else if (cancelFullScreen) {
+        cancelFullScreen.call(doc);
+        this.isFullscreen = false;
       }
     },
-    renderBarChart(key, el, items, colors) {
-      if (!el) return
-      if (!this.charts[key]) {
-        this.charts[key] = echarts.init(el)
-      }
-      const option = {
-        tooltip: {
-          trigger: 'axis',
-          axisPointer: { type: 'shadow' },
-          backgroundColor: 'rgba(15, 23, 42, 0.92)',
-          borderColor: '#334155',
-          textStyle: { color: '#e2e8f0' },
-        },
-        grid: { left: 48, right: 24, top: 28, bottom: 36 },
-        xAxis: {
-          type: 'category',
-          data: items.map((i) => i.name),
-          axisLine: { lineStyle: { color: '#334155' } },
-          axisLabel: { color: '#cbd5e1', fontSize: 12 },
-        },
-        yAxis: {
-          type: 'value',
-          min: 0,
-          max: (v) => Math.min(1, Math.ceil((v.max + 0.08) * 10) / 10),
-          splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.14)' } },
-          axisLabel: { color: '#94a3b8' },
-        },
-        series: [
-          {
-            type: 'bar',
-            barWidth: 42,
-            data: items.map((item, idx) => ({
-              value: item.value,
-              itemStyle: {
-                color: colors[idx % colors.length],
-                borderRadius: [6, 6, 0, 0],
-              },
-            })),
-            label: {
-              show: true,
-              position: 'top',
-              color: '#e2e8f0',
-              formatter: ({ value }) => Number(value).toFixed(4),
+    setPieData() {
+      $(document).ready(() => {
+        var chartDom = this.$refs.firstMain;
+        var myChart = this.$echarts.init(chartDom);
+        var option;
+        myChart.dispatchAction({
+          type: "downplay",
+          seriesIndex: 0,
+          dataIndex: this.currentIndex,
+        });
+        this.currentIndex = (this.currentIndex + 1) % this.pieData.length;
+        myChart.dispatchAction({
+          type: "highlight",
+          seriesIndex: 0,
+          dataIndex: this.currentIndex,
+        });
+        var option = {
+          tooltip: {
+            trigger: "item",
+            formatter: "{a} <br/>{b}:{c} ({d}%)",
+          },
+          toolbox: {
+            show: true,
+          },
+          calculable: true,
+          legend: {
+            orient: "vertical",
+            icon: "circle",
+            left: 0,
+            x: "center",
+            data: this.pieData.map((item) => item.name),
+            textStyle: {
+              color: "#fff",
             },
           },
-        ],
-      }
-      this.charts[key].setOption(option, true)
-    },
-    renderPieChart(key, el, items) {
-      if (!el) return
-      if (!this.charts[key]) {
-        this.charts[key] = echarts.init(el)
-      }
-      this.charts[key].setOption(
-        {
-          tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-          legend: { bottom: 4, textStyle: { color: '#cbd5e1' } },
           series: [
             {
-              type: 'pie',
-              radius: ['42%', '70%'],
-              center: ['50%', '45%'],
-              label: { color: '#e2e8f0' },
-              data: items,
-              color: ['#34d399', '#f59e0b', '#f43f5e'],
+              name: "年龄占比",
+              type: "pie",
+              radius: [20, 50],
+              roseType: "area",
+              center: ["50%", "55%"],
+
+              label: {
+                show: true,
+              },
+              emphasis: {
+                itemStyle: {
+                  shadowBlur: 10,
+                  shadowOffsetX: 0,
+                  label: {
+                    show: true,
+                    fontWeight: "bold",
+                  },
+                },
+              },
+              data: this.pieData,
             },
           ],
+        };
+        // 图表联动：点击年龄区段时按年龄筛选
+        myChart.off("click");
+        myChart.on("click", (params) => {
+          const name = params.name;
+          const mapping = {
+            "0-10岁": "0-10",
+            "10-20岁": "10-20",
+            "20-30岁": "20-30",
+            "30-40岁": "30-40",
+            "40-50岁": "40-50",
+            "50-60岁": "50-60",
+            "60岁以上": "60+",
+          };
+          this.filters.age = mapping[name] ? [mapping[name]] : [];
+          this.applyFilters();
+        });
+        option && myChart.setOption(option);
+      });
+    },
+    changeData(x) {
+      var st = x[0];
+      for (var i = 0; i < x.length - 1; i++) {
+        x[i] = x[i + 1];
+      }
+      x[x.length - 1] = st;
+    },
+    getSeriesData() {
+      const series = [];
+      this.circleData.forEach((item, index) => {
+        if (index < 5) {
+          series.push({
+            name: item.name,
+            type: "pie",
+            clockWise: false,
+            hoverAnimation: false,
+            radius: [73 - index * 15 + "%", 68 - index * 15 + "%"],
+            center: ["50%", "50%"],
+            label: {
+              show: false,
+            },
+            data: [
+              {
+                value: item.value,
+                name: item.name,
+              },
+              {
+                value: 3,
+                itemStyle: {
+                  color: "rgba(0,0,0,0)",
+                  borderWidth: 0,
+                },
+                tooltip: {
+                  show: false,
+                },
+                hoverAnimation: false,
+              },
+            ],
+          });
+        }
+      });
+      return series;
+    },
+    randomColor() {
+      const r = Math.floor(Math.random() * 255);
+      const g = Math.floor(Math.random() * 255);
+      const b = Math.floor(Math.random() * 255);
+      return `rgb(${r},${g},${b})`;
+    },
+    setWordData() {
+      var chartDom = this.$refs.thirdMain;
+      var myChart = this.$echarts.init(chartDom);
+      var option = {
+        series: {
+          type: "wordCloud",
+          sizeRange: [20, 40],
+          gridSize: 0,
+          rotationRange: [0, 0],
+          layoutAnimation: true,
+          textStyle: {
+            color: this.randomColor,
+          },
+          emphasis: {
+            textStyle: {
+              fontWeight: "bold",
+              color: "#fff",
+            },
+          },
+          data: this.wordData,
         },
-        true
-      )
+      };
+      option && myChart.setOption(option);
     },
-    handleResize() {
-      Object.keys(this.charts).forEach((key) => {
-        if (this.charts[key]) this.charts[key].resize()
-      })
+    setCircleData() {
+      $(document).ready(() => {
+        var newData = this.circleData;
+        this.changeData(newData);
+        this.circleData = newData;
+        var chartDom = document.getElementById("secondMian");
+        var myChart = this.$echarts.init(chartDom);
+        var option = {
+          legend: {
+            show: true,
+            icon: "circle",
+            top: "8%",
+            left: "10%",
+            data: this.circleData.map((item) => item.name),
+            width: -5,
+            itemWidth: 10,
+            itemHeight: 10,
+            itemGap: 6,
+            textStyle: {
+              fontSize: 12,
+              lineHeight: 5,
+              color: "#ffffff",
+            },
+          },
+          tooltip: {
+            show: true,
+            trigger: "item",
+            formatter: "{b}<br>{c}({d}%)",
+          },
+          yAxis: [
+            {
+              type: "category",
+              inverse: true,
+              axisLine: {
+                show: false,
+              },
+            },
+          ],
+          xAxis: [
+            {
+              show: true,
+            },
+          ],
+          series: this.getSeriesData(),
+        };
+        option && myChart.setOption(option);
+      });
     },
-    formatNumber(val) {
-      const n = Number(val || 0)
-      return n.toLocaleString('zh-CN')
+    setLastData() {
+      $(document).ready(() => {
+        var newData = this.lastData;
+        this.changeData(newData.xData);
+        this.changeData(newData.y1Data);
+        this.changeData(newData.y2Data);
+        this.lastData = newData;
+        var chartDom = this.$refs.lastMain;
+        var myChart = this.$echarts.init(chartDom);
+        var option = {
+          tooltip: {
+            trigger: "axis",
+            backgroundColor: "rgba(255,255,255,0.1)",
+            axisPointer: {
+              type: "shadow",
+              label: {
+                show: true,
+                backgroundColor: "#7B7DDC",
+              },
+            },
+          },
+          dataZoom: [
+            {
+              type: "slider",
+              start: 0,
+              end: 80,
+              show: false,
+            },
+          ],
+          legend: {
+            data: ["身高", "体重"],
+            textStyle: {
+              color: "#B4B4B4",
+            },
+            top: "0%",
+          },
+          grid: {
+            x: "8%",
+            width: "85%",
+            height: "87%",
+            y: "4%",
+          },
+
+          xAxis: {
+            data: this.lastData.xData,
+            axisLine: {
+              lineStyle: {
+                color: "#B4B4B4",
+              },
+            },
+            axisLabel: {
+              show: true,
+              interval: 0,
+            },
+            axisTick: {
+              show: false,
+            },
+          },
+          yAxis: [
+            {
+              splitLine: { show: false },
+              axisLine: {
+                lineStyle: {
+                  color: "#B4B4B4",
+                },
+              },
+
+              axisLabel: {
+                formatter: "{value} ",
+              },
+            },
+            {
+              splitLine: { show: false },
+              axisLine: {
+                lineStyle: {
+                  color: "#B4B4B4",
+                },
+              },
+              axisLabel: {
+                formatter: "{value} ",
+              },
+            },
+          ],
+          series: [
+            {
+              name: "身高",
+              type: "line",
+              smooth: true,
+              showAllSymbol: true,
+              symbol: "emptyCircle",
+              symbolSize: 8,
+              yAxisIndex: 1,
+              // areaStyle: {},
+              itemStyle: {
+                normal: {
+                  barBorderRadius: 5,
+                  color: new this.$echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                    { offset: 0, color: "#5C4033" },
+                    { offset: 1, color: "#FAEBD7" },
+                  ]),
+                },
+              },
+              data: this.lastData.y1Data,
+            },
+            {
+              name: "体重",
+              type: "bar",
+              barWidth: "60%",
+              itemStyle: {
+                normal: {
+                  barBorderRadius: 5,
+                  color: new this.$echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                    { offset: 0, color: "#082e53" },
+                    { offset: 1, color: "white" },
+                  ]),
+                },
+              },
+              data: this.lastData.y2Data,
+            },
+          ],
+        };
+        // 图表联动：点击疾病类型时按疾病筛选
+        myChart.off("click");
+        myChart.on("click", (params) => {
+          const diseaseName = params.name;
+          this.filters.disease = diseaseName ? [diseaseName] : [];
+          this.applyFilters();
+        });
+        option && myChart.setOption(option);
+      });
     },
-    formatFixed(val, digits) {
-      const n = Number(val || 0)
-      return Number.isNaN(n) ? '0' : n.toFixed(digits)
+    setConfig1() {
+      // 使用滚动窗口控制柱子数量，避免超出框外
+      const full = this.fullDiseaseStats || [];
+      const total = full.length;
+      if (!total) {
+        this.config1 = { data: [], showValue: true };
+        return;
+      }
+
+      const windowSize = Math.min(this.diseaseWindowSize, total);
+      const start = this.diseaseScrollIndex % total;
+      const windowData = [];
+      for (let i = 0; i < windowSize; i++) {
+        const idx = (start + i) % total;
+        windowData.push(full[idx]);
+      }
+      this.diseaseScrollIndex = (start + 1) % total;
+
+      this.config1 = {
+        data: windowData,
+        showValue: true,
+      };
     },
-    formatNow() {
-      const d = new Date()
-      const pad = (n) => String(n).padStart(2, '0')
-      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-    },
-    translateWeather(v) {
-      return { rainy: '雨天', foggy: '雾天', clear: '晴天' }[v] || v
-    },
-    translateRoadType(v) {
-      return ROAD_LABELS[v] || v
-    },
-    translateLighting(v) {
-      return LIGHTING_LABELS[v] || v
-    },
-    riskClass(val) {
-      const n = Number(val || 0)
-      if (n >= 0.7) return 'high'
-      if (n >= 0.3) return 'mid'
-      return 'low'
+    // 从后端拉取最新数据（不改后端）
+    async fetchHomeData() {
+      const res = await this.$http.get("/getHomeData");
+      const data = res.data;
+      // 原始病例列表
+      this.allCasesData = data.casesData || [];
+      this.casesData = this.allCasesData;
+
+      // 为筛选下拉准备疾病与时间选项
+      const diseaseSet = new Set();
+      const timeSet = new Set();
+      this.allCasesData.forEach((row) => {
+        if (row[1]) diseaseSet.add(row[1]);
+        if (row[4]) timeSet.add(row[4]);
+      });
+      this.diseaseOptions = Array.from(diseaseSet);
+      this.timeOptions = Array.from(timeSet);
+
+      // 基于病例列表前端重算统计，支持筛选/联动
+      this.rebuildStatsFromCases(this.allCasesData);
     },
   },
-}
+  async created() {
+    $(document).ready(async () => {
+      setInterval(() => {
+        this.setPieData();
+        this.setConfig1();
+        this.setWordData();
+      }, 1000);
+      setInterval(() => {
+        this.setCircleData();
+      }, 3000);
+      setInterval(() => {
+        this.setLastData();
+      }, 2000);
+      // 周期性从后端拉取最新数据，实现前端实时刷新
+      setInterval(() => {
+        this.fetchHomeData();
+      }, 30000);
+    });
+  },
+  async mounted() {
+    await this.fetchHomeData();
+  },
+  components: {
+    LeftTop,
+  },
+};
+
 </script>
 
 <style lang="less" scoped>
-.traffic-overview {
-  padding: 18px 28px 32px;
-  color: #e2e8f0;
-  min-height: calc(100vh - 76px);
-  box-sizing: border-box;
+.loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
 }
 
-.overview-toolbar {
+.cent-1-content {
+  padding: 20px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
 }
 
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.badge-ws {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid #334155;
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #94a3b8;
-  }
-  &.connected {
-    border-color: rgba(52, 211, 153, 0.5);
-    color: #6ee7b7;
-    .dot {
-      background: #34d399;
-    }
-  }
-  &.connecting {
-    border-color: rgba(245, 158, 11, 0.5);
-    color: #fcd34d;
-    .dot {
-      background: #f59e0b;
-    }
-  }
-}
-
-.refresh-time {
-  font-size: 13px;
-  color: #94a3b8;
-}
-
-.sync-notice {
-  font-size: 12px;
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.35);
-  padding: 3px 10px;
-  border-radius: 6px;
-}
-
-.error-banner {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 16px;
-  margin-bottom: 16px;
-  border-radius: 8px;
-  background: rgba(244, 63, 94, 0.14);
-  border: 1px solid rgba(244, 63, 94, 0.45);
-  color: #fda4af;
-}
-
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.kpi-card {
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.25);
-  border-radius: 12px;
-  padding: 18px 20px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-}
-
-.kpi-label {
-  font-size: 13px;
-  color: #94a3b8;
-  margin-bottom: 8px;
-}
-
-.kpi-value {
-  font-size: 28px;
-  font-weight: 700;
-  color: #f8fafc;
-  margin-bottom: 6px;
-  .kpi-unit {
-    font-size: 15px;
-    font-weight: 500;
-    color: #94a3b8;
-    margin-left: 4px;
-  }
-  &.highlight-warn {
-    color: #fbbf24;
-  }
-  &.highlight-accent {
-    color: #38bdf8;
-  }
-  &.highlight-ok {
-    color: #34d399;
-  }
-  &.highlight-muted {
-    color: #cbd5e1;
-  }
-}
-
-.kpi-sub {
-  font-size: 12px;
-  color: #64748b;
-}
-
-.charts-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.panel-card {
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.22);
-  border-radius: 12px;
-  padding: 16px 18px;
-  min-height: 350px;
+.right-content {
+  margin-left: 30px;
   display: flex;
   flex-direction: column;
+  justify-content: space-around;
 }
 
-.panel-header {
+.right-content div {
   display: flex;
-  justify-content: space-between;
+  font-size: 15px;
   align-items: center;
-  margin-bottom: 10px;
-  h3 {
-    margin: 0;
-    font-size: 16px;
-    color: #f1f5f9;
-  }
-  .panel-tag {
-    font-size: 11px;
-    color: #38bdf8;
-    background: rgba(56, 189, 248, 0.12);
-    padding: 2px 8px;
-    border-radius: 4px;
-  }
 }
 
-.chart-box {
-  width: 100%;
-  height: 295px;
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.5s;
 }
 
-.top-table-wrap {
+.fade-enter,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.cents {
+  display: flex;
+  flex-direction: column;
+  flex: 6;
+  height: 100%;
+}
+
+.above {
+  display: flex;
+  flex: 3;
+}
+
+.aboveOne {
+  display: flex;
+  flex-direction: column;
+  flex: 3;
+  justify-content: space-evenly;
+  align-items: center;
+  margin-left: -70px;
+}
+
+.aboveTwo {
+  display: flex;
+  flex-direction: column;
+  flex: 2;
+}
+
+.cent {
+  width: 850px;
+  height: 300px;
+}
+
+.cent-1 {
+  margin: 10px;
+  color: aliceblue;
+  width: 500px;
+  height: 220px;
+}
+
+.left {
+  display: flex;
+  flex-direction: column;
+  flex: 4;
+  height: 100%;
+}
+
+.left-1 {
+  margin: 10px 15px 0 15px;
+  color: aliceblue;
+  width: 550px;
+  display: flex;
+  flex-direction: column;
   flex: 1;
 }
 
-.risk-pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  &.high {
-    background: rgba(244, 63, 94, 0.2);
-    color: #fda4af;
-  }
-  &.mid {
-    background: rgba(245, 158, 11, 0.2);
-    color: #fcd34d;
-  }
-  &.low {
-    background: rgba(52, 211, 153, 0.2);
-    color: #6ee7b7;
-  }
-}
-
-.sync-overview {
+.left-2 {
+  margin: 15px;
+  color: aliceblue;
+  width: 530px;
   display: flex;
   flex-direction: column;
+}
+
+.naca {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.home {
+  width: 100%;
+  height: calc(100vh - 80px);
+}
+
+.outer-border {
+  width: 100%;
+  height: 100%;
+}
+
+.naca .index-header {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+.naca .index-header div {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.naca .index-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  margin-top: 10px;
+  height: calc(100% - 140px);
+}
+
+.filter-bar {
+  margin-top: 8px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
   gap: 12px;
-  padding-top: 4px;
+  font-size: 12px;
+  color: #e6f7ff;
+  z-index: 2;
 }
 
-.sync-summary-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: rgba(30, 41, 59, 0.7);
-  .summary-item {
-    display: flex;
-    justify-content: space-between;
-    font-size: 13px;
-    .label {
-      color: #94a3b8;
-    }
-    .val {
-      color: #e2e8f0;
-    }
-  }
-}
-
-.log-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.log-item {
+.filter-group {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: rgba(30, 41, 59, 0.55);
+  padding: 4px 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(86, 138, 234, 0.8);
+  background: rgba(6, 25, 60, 0.8);
+  box-shadow: 0 0 8px rgba(86, 138, 234, 0.6);
+}
+
+.filter-label {
+  margin-right: 6px;
+  color: #9ad6ff;
+}
+
+.filter-dropdown {
+  position: relative;
+  cursor: pointer;
+}
+
+.filter-header {
+  display: flex;
+  align-items: center;
+}
+
+.filter-display {
+  min-width: 90px;
+  max-width: 180px;
+  padding: 2px 6px;
   font-size: 12px;
-  .log-badge {
-    padding: 2px 6px;
-    border-radius: 4px;
-    &.ok {
-      background: rgba(16, 185, 129, 0.2);
-      color: #6ee7b7;
-    }
-    &.warn {
-      background: rgba(245, 158, 11, 0.2);
-      color: #fcd34d;
-    }
-  }
-  .log-dataset {
-    color: #38bdf8;
-    font-weight: 500;
-  }
-  .log-counts {
-    color: #e2e8f0;
-  }
-  .log-time {
-    color: #94a3b8;
-  }
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.empty-sync {
-  color: #64748b;
-  font-size: 13px;
+.long-display {
+  min-width: 140px;
+  max-width: 220px;
+}
+
+.filter-arrow {
+  margin-left: 4px;
+  font-size: 10px;
+  color: #9ad6ff;
+}
+
+.filter-panel {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  z-index: 10;
+  min-width: 120px;
+  max-height: 220px;
+  padding: 6px 8px;
+  background: rgba(3, 14, 40, 0.96);
+  border-radius: 8px;
+  box-shadow: 0 0 10px rgba(86, 138, 234, 0.9);
+  border: 1px solid rgba(86, 138, 234, 0.9);
+  overflow-y: auto;
+}
+
+.filter-panel-item {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: #e6f7ff;
+  margin-bottom: 4px;
+}
+
+.filter-panel-item input {
+  margin-right: 4px;
+}
+
+.filter-reset,
+.fullscreen-btn {
+  padding: 4px 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(86, 138, 234, 0.9);
+  background: linear-gradient(
+    90deg,
+    rgba(29, 75, 167, 0.9),
+    rgba(33, 119, 203, 0.9)
+  );
+  color: #e6f7ff;
+  cursor: pointer;
+  font-size: 12px;
+  box-shadow: 0 0 8px rgba(86, 138, 234, 0.8);
+}
+
+.filter-reset:hover,
+.fullscreen-btn:hover {
+  background: linear-gradient(
+    90deg,
+    rgba(50, 132, 255, 0.95),
+    rgba(108, 192, 255, 0.95)
+  );
+}
+
+.bg {
+  width: 100%;
+  height: 45rem;
+  background-color: black;
+  position: relative;
+}
+
+.title {
+  color: #3f96a5;
+  font-size: 18px;
+  margin-top: -20px;
   text-align: center;
-  padding: 28px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-weight: bold;
 }
 
-/deep/ .dark-table {
+.height-weight-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #8898c2;
+}
+
+.content {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  width: 100%;
+}
+
+.content-word {
+  width: 140px;
+  height: 130px;
+  background: #11193e;
+  border-radius: 40px;
+  border: 1px solid #3d3d3d;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.content-word-item {
+  margin-left: 19px;
+  margin-bottom: 10px;
+  img {
+    width: 20px;
+    height: 20px;
+  }
+}
+.content-word-item-title {
+  font-size: 18px;
+}
+.content-word-item-content {
+  margin-top: 5px;
+
+  display: flex;
+  align-items: center;
+}
+.row_list {
+  list-style: none;
+}
+.cases_list {
+  width: 100%;
+  height: 220px;
+  overflow: auto;
+  scrollbar-width: thin; /* Firefox */
+  scrollbar-color: #52a2e4 transparent;
+}
+.cases_list li {
+  display: grid;
+  -ms-grid-columns: 30px 110px 60px 60px 60px 50px 100px;
+  grid-template-columns: 30px 110px 60px 60px 60px 50px 100px;
+  cursor: pointer;
+  margin-left: 23px;
+  text-align: center;
+  line-height: 30px;
+  color: rgb(238, 236, 236);
+}
+.list_time {
+  height: 30px;
+  overflow: auto;
+}
+.list_time::-webkit-scrollbar {
+  display: none;
+}
+/* 美化病例列表滚动条（Webkit 内核） */
+.cases_list::-webkit-scrollbar {
+  width: 6px;
+}
+.cases_list::-webkit-scrollbar-track {
   background: transparent;
-  color: #e2e8f0;
-  &::before {
-    display: none;
-  }
-  th,
-  tr {
-    background: rgba(15, 23, 42, 0.65);
-    color: #cbd5e1;
-  }
-  td,
-  th.is-leaf {
-    border-bottom: 1px solid rgba(51, 65, 85, 0.7);
-  }
-  .el-table__body tr:hover > td {
-    background: rgba(30, 41, 59, 0.9);
-  }
 }
-
-@media (max-width: 1200px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .charts-grid {
-    grid-template-columns: 1fr;
-  }
+.cases_list::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #52a2e4, #1b2d4a);
+  border-radius: 3px;
 }
 </style>
