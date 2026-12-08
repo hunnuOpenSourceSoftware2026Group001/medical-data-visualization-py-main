@@ -1,0 +1,28 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0
+rootdir: D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main
+configfile: pytest.ini
+plugins: anyio-3.7.1
+collected 33 items
+
+tests\test_api.py ......                                                 [ 18%]
+tests\test_sync.py ...                                                   [ 27%]
+tests\test_traffic.py ......                                             [ 45%]
+tests\test_traffic_prediction.py ..................                      [100%]
+
+============================== warnings summary ===============================
+tests/test_api.py::test_summary
+  D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main\venv\Lib\site-packages\certifi\core.py:36: DeprecationWarning: path is deprecated. Use files() instead. Refer to https://importlib-resources.readthedocs.io/en/latest/using.html#migrating-from-legacy for migration advice.
+    _CACERT_CTX = get_path("certifi", "cacert.pem")
+
+tests/test_api.py::test_export_filter
+  D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main\app.py:1146: UserWarning: pandas only supports SQLAlchemy connectable (engine/connection) or database string URI or sqlite3 DBAPI2 connection. Other DBAPI2 objects are not tested. Please consider using SQLAlchemy.
+    df = pd.read_sql(query, conn, params=params)
+
+tests/test_traffic.py::test_processor_accident_sample
+  D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main\venv\Lib\site-packages\pandas\core\algorithms.py:522: DeprecationWarning: np.find_common_type is deprecated.  Please use `np.result_type` or `np.promote_types`.
+  See https://numpy.org/devdocs/release/1.25.0-notes.html and the docs for more information.  (Deprecated NumPy 1.25)
+    common = np.find_common_type([values.dtype, comps_array.dtype], [])
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================== 33 passed, 3 warnings in 62.03s (0:01:02) ==================

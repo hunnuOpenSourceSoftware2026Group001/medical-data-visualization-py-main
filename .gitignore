@@ -39,3 +39,6 @@ ai-chat.png
 # ===== 安装包（体积大，不入仓） =====
 node-v12.16.1-x64.msi
 python-3.8.0-amd64.exe
+
+# Member 4 generated model artifacts
+machine/traffic_models/
