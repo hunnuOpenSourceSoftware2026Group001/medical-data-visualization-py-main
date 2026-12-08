@@ -175,9 +175,6 @@ class DataManagerService:
                     d = dict(zip(cols, row))
                     d['sync_time'] = _fmt_dt(d['sync_time'])
                     traffic_logs.append(d)
-                for t in ('cases', 'traffic_road_risk', 'traffic_accident_sample',
-                          'traffic_incoming'):
-                    pass  # 计数在下方统一查询
                 counts = {}
                 for t in ('cases', 'traffic_road_risk', 'traffic_accident_sample'):
                     cur.execute(f'SELECT COUNT(*) FROM `{t}`')
@@ -198,6 +195,77 @@ class DataManagerService:
             'crawler': {'logs': crawl_logs},
             'traffic_realtime': {**traffic, 'logs': traffic_logs, 'pending': pending},
             'updated_at': _fmt_dt(datetime.now()),
+        }
+
+    # ---------- 统一一致性核对 ----------
+    def consistency(self):
+        """一致性核对：交通库内完整性（复用 traffic.consistency）+ 医疗 cases 轻量校验。
+
+        纯 SQL，不读 CSV，可安全暴露给页面与定时任务高频调用；
+        全量 CSV↔库比对仍由 `spiders.data_sync_manager.validate_data_consistency()` 承担。
+        """
+        from traffic.consistency import run_checks as run_traffic_checks
+
+        traffic = run_traffic_checks(use_api=False)
+
+        items = []
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute('SELECT COUNT(*) FROM cases')
+                total = cur.fetchone()[0]
+                cur.execute(
+                    "SELECT COUNT(*) - COUNT(DISTINCT detailUrl) FROM cases "
+                    "WHERE detailUrl IS NOT NULL AND detailUrl <> ''")
+                dup = cur.fetchone()[0]
+                items.append({
+                    'name': 'cases.detailUrl 唯一',
+                    'expected': '0 条重复',
+                    'actual': f'{dup} 条重复（共 {total} 行）',
+                    'passed': dup == 0, 'level': 'error', 'detail': '唯一索引 uk_detailUrl 守护',
+                })
+                cur.execute(
+                    "SELECT COUNT(*) FROM cases WHERE content IS NULL OR content = ''")
+                empty = cur.fetchone()[0]
+                items.append({
+                    'name': 'cases.content 非空',
+                    'expected': '0 条空内容',
+                    'actual': f'{empty} 条空内容',
+                    'passed': empty == 0, 'level': 'warn',
+                })
+                cur.execute(
+                    'SELECT id, status, inserted, updated, failed, sync_time '
+                    'FROM sync_log ORDER BY id DESC LIMIT 1')
+                last = cur.fetchone()
+        finally:
+            conn.close()
+
+        if last:
+            items.append({
+                'name': '最近一次爬虫同步状态',
+                'expected': 'success',
+                'actual': f'#{last[0]} → {last[1]}（+{last[2]}/~{last[3]}/!{last[4]}）',
+                'passed': last[1] != 'failed', 'level': 'warn',
+            })
+        else:
+            items.append({
+                'name': '最近一次爬虫同步状态',
+                'expected': '至少 1 条日志',
+                'actual': '无日志', 'passed': False, 'level': 'warn',
+                'detail': '尚未跑过爬虫同步',
+            })
+
+        medical_errors = [i for i in items if not i['passed'] and i['level'] == 'error']
+        return {
+            'ok': traffic['ok'] and not medical_errors,
+            'traffic': traffic,
+            'medical': {
+                'total': len(items),
+                'passed': sum(1 for i in items if i['passed']),
+                'failed': len(medical_errors),
+                'items': items,
+            },
+            'checked_at': _fmt_dt(datetime.now()),
         }
 
     # ---------- 统一触发 ----------

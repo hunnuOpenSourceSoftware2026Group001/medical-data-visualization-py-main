@@ -113,9 +113,20 @@ def stats():
             'accidentSampleTotal': st['accident_sample_total'],
             'pending': st['pending'],
             'schedulerRunning': st['scheduler_running'],
+            'lastSyncAt': st.get('last_sync_at'),
         })
     except Exception as e:
         logger.exception('统一统计失败')
+        return _fail(str(e), 500)
+
+
+@data_bp.route('/consistency', methods=['GET'])
+def consistency():
+    """一致性核对面板：交通库内完整性 + 医疗 cases 轻量校验。"""
+    try:
+        return _ok(service.consistency())
+    except Exception as e:
+        logger.exception('一致性核对失败')
         return _fail(str(e), 500)
 
 

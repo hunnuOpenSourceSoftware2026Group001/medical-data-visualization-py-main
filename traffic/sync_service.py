@@ -301,10 +301,15 @@ class TrafficSyncService:
                 for log in logs:
                     if log.get('sync_time'):
                         log['sync_time'] = log['sync_time'].strftime('%Y-%m-%d %H:%M:%S')
+            latest = logs[0] if logs else None
             return {
                 'road_risk_total': risk, 'accident_sample_total': sample,
                 'pending': pending, 'recent_logs': logs,
                 'scheduler_running': self._running,
+                # 供前端"数据同步时间"直接展示，无需自行解析 recent_logs
+                'last_sync_at': latest['sync_time'] if latest else None,
+                'last_batch_id': latest['batch_id'] if latest else None,
+                'last_trigger': latest['trigger_type'] if latest else None,
             }
         finally:
             conn.close()

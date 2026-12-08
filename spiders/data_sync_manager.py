@@ -594,6 +594,28 @@ def scheduled_validate_consistency():
     logger.info("定时任务触发数据一致性验证")
     return data_sync_manager.validate_data_consistency()
 
+def scheduled_validate_traffic_consistency():
+    """定时任务：交通内核一致性核对（双路径 + 库内完整性）。
+
+    懒加载 traffic 包，避免爬虫模块对交通模块产生硬依赖（松耦合）。
+    """
+    logger.info("定时任务触发交通数据一致性核对")
+    try:
+        from traffic.consistency import run_checks
+        result = run_checks(use_api=False)
+        if result['ok']:
+            logger.info("交通一致性核对通过: %s/%s", result['passed'], result['total'])
+        else:
+            failed = [i['name'] for i in result['items']
+                      if not i['passed'] and i['level'] == 'error']
+            logger.warning("交通一致性核对失败项: %s", failed)
+        return result
+    except Exception as e:
+        logger.error(f"交通一致性核对异常: {e}")
+        import traceback
+        logger.error(f"异常堆栈信息: {traceback.format_exc()}")
+        return {'ok': False, 'error': str(e)}
+
 if __name__ == "__main__":
     # 测试数据同步功能
     logger.info("测试数据同步管理器")

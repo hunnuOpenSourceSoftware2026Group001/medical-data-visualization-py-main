@@ -36,7 +36,8 @@ if _ROOT_DIR not in sys.path:
 try:
     from scheduler_manager import scheduler_manager
     from crawler_scheduler import scheduled_crawl_all_diseases, scheduled_crawl_disease
-    from data_sync_manager import scheduled_sync_csv_to_db, scheduled_validate_consistency
+    from data_sync_manager import (scheduled_sync_csv_to_db, scheduled_validate_consistency,
+                                   scheduled_validate_traffic_consistency)
     from model_trainer import scheduled_retrain_model, scheduled_evaluate_model
     logger.info("成功导入所有模块")
 except Exception as e:
@@ -89,6 +90,16 @@ class SchedulerSystem:
                     'args': (),
                     'kwargs': {},
                     'description': '验证数据一致性'
+                },
+                # 交通一致性验证任务配置（双路径 + 库内完整性，纯 SQL 不读 CSV）
+                'validate_traffic_consistency': {
+                    'job_id': 'validate_traffic_consistency',
+                    'trigger': 'cron',
+                    'cron_expression': {'hour': 2, 'minute': 10},  # 每天凌晨2:10（错开医疗校验）
+                    'func': scheduled_validate_traffic_consistency,
+                    'args': (),
+                    'kwargs': {},
+                    'description': '验证交通内核数据一致性'
                 },
                 # 模型重训练任务配置
                 'retrain_model': {
