@@ -3,12 +3,12 @@ platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0
 rootdir: D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main
 configfile: pytest.ini
 plugins: anyio-3.7.1
-collected 33 items
+collected 36 items
 
-tests\test_api.py ......                                                 [ 18%]
-tests\test_sync.py ...                                                   [ 27%]
-tests\test_traffic.py ......                                             [ 45%]
-tests\test_traffic_prediction.py ..................                      [100%]
+tests\test_api.py ......                                                 [ 16%]
+tests\test_sync.py ...                                                   [ 25%]
+tests\test_traffic.py ......                                             [ 41%]
+tests\test_traffic_prediction.py .....................                   [100%]
 
 ============================== warnings summary ===============================
 tests/test_api.py::test_summary
@@ -20,9 +20,10 @@ tests/test_api.py::test_export_filter
     df = pd.read_sql(query, conn, params=params)
 
 tests/test_traffic.py::test_processor_accident_sample
+tests/test_traffic_prediction.py::test_study_rejects_overlapping_or_missing_training_split
   D:\����\doc\software project\medical-data-visualization-py-main\medical-data-visualization-py-main\venv\Lib\site-packages\pandas\core\algorithms.py:522: DeprecationWarning: np.find_common_type is deprecated.  Please use `np.result_type` or `np.promote_types`.
   See https://numpy.org/devdocs/release/1.25.0-notes.html and the docs for more information.  (Deprecated NumPy 1.25)
     common = np.find_common_type([values.dtype, comps_array.dtype], [])
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-================== 33 passed, 3 warnings in 62.03s (0:01:02) ==================
+================== 36 passed, 4 warnings in 67.17s (0:01:07) ==================

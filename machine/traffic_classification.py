@@ -28,9 +28,14 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 class BalancedMLP(ClassifierMixin, BaseEstimator):
     """Random oversampling only within fit(), so validation/test rows stay untouched."""
-    def __init__(self, random_state=42, max_iter=150):
+    def __init__(self, random_state=42, max_iter=150, hidden_layer_sizes=(32, 16),
+                 alpha=.01, learning_rate_init=.001, force_epochs=False):
         self.random_state = random_state
         self.max_iter = max_iter
+        self.hidden_layer_sizes = hidden_layer_sizes
+        self.alpha = alpha
+        self.learning_rate_init = learning_rate_init
+        self.force_epochs = force_epochs
 
     def fit(self, X, y):
         y = np.asarray(y)
@@ -39,8 +44,10 @@ class BalancedMLP(ClassifierMixin, BaseEstimator):
         count = max(map(len, groups))
         indices = np.concatenate([np.concatenate([g, rng.choice(g, count-len(g), replace=True)]) for g in groups])
         rng.shuffle(indices)
-        self.estimator_ = MLPClassifier(hidden_layer_sizes=(32, 16), max_iter=self.max_iter,
-            early_stopping=False, alpha=.01, random_state=self.random_state)
+        self.estimator_ = MLPClassifier(hidden_layer_sizes=self.hidden_layer_sizes, max_iter=self.max_iter,
+            early_stopping=False, alpha=self.alpha, learning_rate_init=self.learning_rate_init,
+            n_iter_no_change=self.max_iter+1 if self.force_epochs else 10,
+            random_state=self.random_state)
         with warnings.catch_warnings(record=True) as captured:
             warnings.simplefilter('always', ConvergenceWarning)
             self.estimator_.fit(X[indices], y[indices])

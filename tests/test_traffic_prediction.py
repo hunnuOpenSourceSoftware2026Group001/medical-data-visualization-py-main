@@ -113,3 +113,32 @@ def test_mlp_variant_and_similar_query_degradation(tmp_path, monkeypatch):
     assert response.json['data']['similar_records'] == []
     assert 'similar_warning' in response.json['data']
     assert client.post('/traffic/predict', json={'task': 'classification', 'model': 'bad'}).status_code == 400
+
+
+def test_study_epoch_budget_and_clone():
+    from machine.traffic_classification import BalancedMLP
+    from sklearn.base import clone
+    model = clone(BalancedMLP(max_iter=3, hidden_layer_sizes=(4,), alpha=.1,
+        learning_rate_init=.0003, force_epochs=True))
+    model.fit(np.arange(24).reshape(12, 2)/24, np.array([0]*8+[1]*4))
+    assert model.estimator_.n_iter_ == 3
+    assert model.estimator_.hidden_layer_sizes == (4,)
+    assert model.estimator_.alpha == .1
+    assert model.estimator_.learning_rate_init == .0003
+
+
+def test_study_rejects_overlapping_or_missing_training_split(tmp_path):
+    from machine.traffic_training_study import run
+    with pytest.raises(ValueError, match='overlaps'):
+        run(pd.DataFrame(), {'split': {'train_ids': [1], 'test_ids': [1]}}, tmp_path)
+    with pytest.raises(ValueError, match='differ'):
+        run(pd.DataFrame({'id': [2]}), {'split': {'train_ids': [1], 'test_ids': [2]}}, tmp_path)
+
+
+def test_candidate_selection_uses_validation_ap_only():
+    from machine.traffic_training_study import choose, CONFIGS
+    assert len(CONFIGS) == 9
+    assert {c['max_iter'] for c in CONFIGS} == {150, 300, 600}
+    results = {'a': {'validation_mean': {'pr_auc_ap': .3}},
+               'b': {'validation_mean': {'pr_auc_ap': .4}}}
+    assert choose(results) == 'b'
