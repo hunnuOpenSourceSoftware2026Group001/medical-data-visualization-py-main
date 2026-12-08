@@ -1,6 +1,6 @@
 # 成员四交付索引
 
-本目录以最新文档及 JSON 指标为准。日期：2026-12-08；分支：codex/member4-traffic-prediction。
+本目录以最新文档及 JSON 指标为准。日期：2026-12-08；分支：feature/member4-traffic-prediction。
 
 | 任务 | 交接文档 | 状态 |
 |---|---|---|
