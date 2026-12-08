@@ -20,6 +20,9 @@ front-end-template-1-master/dist/
 # ===== 本地数据库 / 运行产物 =====
 mysql-data/
 *.log
+*.out
+*.pid
+logs/
 sync_status.json
 
 # ===== 模型权重（原压缩包只有 LFS 指针，不能提交，否则 GitHub 拒绝 push） =====

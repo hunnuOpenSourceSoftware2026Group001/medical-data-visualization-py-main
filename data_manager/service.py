@@ -190,9 +190,16 @@ class DataManagerService:
         except Exception as e:
             traffic = {'error': str(e)}
 
+        # 爬虫调度器常驻状态（真实运行时必须是常驻后台进程）
+        try:
+            from utils.scheduler_daemon import status as daemon_status
+            crawler_scheduler = daemon_status()
+        except Exception as e:
+            crawler_scheduler = {'running': None, 'error': str(e)}
+
         return {
             'counts': counts,
-            'crawler': {'logs': crawl_logs},
+            'crawler': {'logs': crawl_logs, 'scheduler': crawler_scheduler},
             'traffic_realtime': {**traffic, 'logs': traffic_logs, 'pending': pending},
             'updated_at': _fmt_dt(datetime.now()),
         }
