@@ -32,7 +32,8 @@ from utils.db_config import get_db_connection
 
 from utils.getAllData import *
 from utils.getPublicData import *
-from machine.tree import *
+
+# machine.tree 依赖 PyTorch/Transformers，下方已做 try/except 降级导入，避免无 torch 环境阻断交通服务启动
 
 load_dotenv()
 
