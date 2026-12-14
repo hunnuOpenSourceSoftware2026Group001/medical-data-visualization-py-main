@@ -539,13 +539,14 @@ class spider(object):
                     logger.error(f"使用Selenium获取列表页内容失败: {e}")
                     # 如果Selenium也失败，尝试使用requests获取的内容继续
                     if 'page_tree' not in locals():
-                        logger.error("无法获取页面内容，尝试使用模拟数据")
-                        if not mock_data_used:
+                        # 与 main() 外层一致：默认不生成假数据，避免污染 cases 表
+                        if ALLOW_MOCK_DATA and not mock_data_used:
+                            logger.warning("无法获取页面内容，ALLOW_MOCK_DATA=1，生成模拟数据（仅演示用）")
                             self.generate_mock_data(type)
                             mock_data_used = True
                             return 5
-                        else:
-                            return 0
+                        logger.error("无法获取页面内容且未允许模拟数据，跳过该疾病（不写假数据）")
+                        return 0
             
             # 尝试更精确的XPath表达式，以适应不同疾病页面的结构
             # 首先尝试找到所有可能包含案例的列表
@@ -571,13 +572,13 @@ class spider(object):
             
             if not li_list:
                 logger.warning("没有找到任何数据项，可能是页面结构发生了变化")
-                # 如果没有找到数据，且是第一次，使用模拟数据
-                if not mock_data_used:
+                # 与 main() 外层一致：默认不生成假数据，避免污染 cases 表
+                if ALLOW_MOCK_DATA and not mock_data_used:
+                    logger.warning("ALLOW_MOCK_DATA=1，生成模拟数据（仅演示用）")
                     self.generate_mock_data(type)
                     mock_data_used = True
                     return 5  # 返回模拟数据的数量
-                else:
-                    return 0  # 不是第一次，不使用模拟数据
+                return 0  # 未允许模拟数据：直接跳过，不写假数据
             
             for index,li in enumerate(li_list):
                 try:
@@ -689,6 +690,12 @@ class spider(object):
                     content = initData[4]  # content位于第5个位置（索引4）
                     if '...' in content and len(content) < 40:
                         logger.info(f"第{index+1}条数据内容带有省略号且字数少于40字，跳过保存")
+                        continue
+                    # 质量闸门：正文只有列表页标题（极短）说明详情页没取到，不写入残缺数据
+                    if len(content.strip()) < 15:
+                        logger.warning(
+                            f"第{index+1}条数据正文仅{len(content.strip())}字（疑似未取到详情页），"
+                            f"跳过保存；请检查 chromedriver 与 Chrome 版本是否匹配")
                         continue
                     
                     # 保存到CSV

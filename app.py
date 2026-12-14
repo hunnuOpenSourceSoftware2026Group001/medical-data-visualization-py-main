@@ -74,6 +74,14 @@ except ImportError as e:
     print(f"⚠️ 导入交通模块失败: {e}")
     traffic_socketio = None
 
+# ================= [新增] 统一数据管理层（爬虫 + 交通实时） =================
+try:
+    from data_manager import data_bp
+    app.register_blueprint(data_bp)
+    print("✅ 统一数据管理模块已加载（/data/manage/*）")
+except ImportError as e:
+    print(f"⚠️ 导入数据管理模块失败: {e}")
+
 # ================= [新增] AI 引擎初始化 =================
 ai_engine = None
 

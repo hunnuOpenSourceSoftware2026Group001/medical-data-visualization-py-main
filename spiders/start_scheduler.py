@@ -36,7 +36,8 @@ if _ROOT_DIR not in sys.path:
 try:
     from scheduler_manager import scheduler_manager
     from crawler_scheduler import scheduled_crawl_all_diseases, scheduled_crawl_disease
-    from data_sync_manager import scheduled_sync_csv_to_db, scheduled_validate_consistency
+    from data_sync_manager import (scheduled_sync_csv_to_db, scheduled_validate_consistency,
+                                   scheduled_validate_traffic_consistency)
     from model_trainer import scheduled_retrain_model, scheduled_evaluate_model
     logger.info("成功导入所有模块")
 except Exception as e:
@@ -63,7 +64,7 @@ class SchedulerSystem:
                 'crawl_all_diseases': {
                     'job_id': 'crawl_all_diseases',
                     'trigger': 'cron',
-                    'cron_expression': {'hour': 1, 'minute': 0},  # 每天凌晨1点执行
+                    'cron_expression': {'hour': 8, 'minute': 0},  # 每天上午8点执行
                     'func': scheduled_crawl_all_diseases,
                     'args': (10,),  # 每个疾病爬取10页
                     'kwargs': {},
@@ -89,6 +90,16 @@ class SchedulerSystem:
                     'args': (),
                     'kwargs': {},
                     'description': '验证数据一致性'
+                },
+                # 交通一致性验证任务配置（双路径 + 库内完整性，纯 SQL 不读 CSV）
+                'validate_traffic_consistency': {
+                    'job_id': 'validate_traffic_consistency',
+                    'trigger': 'cron',
+                    'cron_expression': {'hour': 2, 'minute': 10},  # 每天凌晨2:10（错开医疗校验）
+                    'func': scheduled_validate_traffic_consistency,
+                    'args': (),
+                    'kwargs': {},
+                    'description': '验证交通内核数据一致性'
                 },
                 # 模型重训练任务配置
                 'retrain_model': {
@@ -294,12 +305,14 @@ def setup_signal_handlers(scheduler_system):
 def parse_arguments():
     """解析命令行参数"""
     parser = argparse.ArgumentParser(description='医疗疾病数据定时任务系统')
-    parser.add_argument('--action', '-a', choices=['start', 'stop', 'list', 'run', 'pause', 'resume'], 
-                        default='start', help='操作: start(启动), stop(停止), list(列出), run(运行), pause(暂停), resume(恢复)')
+    parser.add_argument('--action', '-a', choices=['start', 'stop', 'status', 'list', 'run', 'pause', 'resume'], 
+                        default='start', help='操作: start(启动), stop(停止), status(查看常驻状态), list(列出), run(运行), pause(暂停), resume(恢复)')
     parser.add_argument('--job', '-j', help='任务ID，用于run/pause/resume操作')
-    parser.add_argument('--daemon', '-d', action='store_true', help='以守护进程方式运行')
+    parser.add_argument('--daemon', '-d', action='store_true', help='以守护进程方式运行（真正脱离终端，可关终端）')
     parser.add_argument('--with-initial-crawl', action='store_true',
-                        help='启动时立即执行一次全量爬取（默认关闭，避免与01:00定时任务重叠）')
+                        help='启动时立即执行一次全量爬取（默认关闭，避免与定时任务重叠）')
+    parser.add_argument('--foreground', action='store_true',
+                        help=argparse.SUPPRESS)  # 内部使用：标记当前已是后台子进程，避免递归拉起
     return parser.parse_args()
 
 def main():
@@ -317,7 +330,23 @@ def main():
         # 根据命令执行操作
         if args.action == 'start':
             logger.info("启动医疗疾病数据定时任务系统...")
-            
+
+            # 守护进程模式：真正脱离终端。父进程只负责拉起，随后立即返回。
+            if args.daemon and not args.foreground:
+                from utils.scheduler_daemon import launch_detached, python_executable
+                argv = [python_executable(), os.path.abspath(__file__),
+                        '--action', 'start', '--foreground']
+                if getattr(args, 'with_initial_crawl', False):
+                    argv.append('--with-initial-crawl')
+                result = launch_detached(argv)
+                if result['started']:
+                    logger.info(f"调度器已后台常驻，PID={result['pid']}，"
+                                f"可关闭终端；日志 logs/scheduler.out / logs/scheduler.log")
+                else:
+                    logger.error(f"调度器后台启动失败: {result['reason']}")
+                    sys.exit(1)
+                return
+
             if scheduler_system.start():
                 # 默认不再在启动时立即全量爬取（耗时且与定时任务重叠）；
                 # 仅当显式传入 --with-initial-crawl 时才执行。
@@ -326,18 +355,35 @@ def main():
                     scheduler_system.run_job_now('crawl_all_diseases')
                 else:
                     logger.info("系统启动成功（未启用启动即爬取，等待定时任务触发）")
+                scheduler_system.wait_for_termination()
 
-                if args.daemon:
-                    # 守护进程模式
-                    logger.info("以守护进程模式运行")
-                    scheduler_system.wait_for_termination()
-                else:
-                    # 前台运行
-                    scheduler_system.wait_for_termination()
-        
+        elif args.action == 'status':
+            from utils.scheduler_daemon import status as daemon_status
+            st = daemon_status()
+            if st['running']:
+                logger.info(f"调度器常驻中：PID={st['pid']}")
+            else:
+                logger.info("调度器未常驻（无存活进程 / 无 PID 文件）")
+            logger.info(f"PID 文件: {st['pid_file']}")
+            logger.info(f"后台输出: {st['log_file'] or '（尚未以 --daemon 启动过）'}")
+
         elif args.action == 'stop':
+            from utils.scheduler_daemon import read_pid, running_pid, terminate
             logger.info("停止医疗疾病数据定时任务系统...")
-            scheduler_system.stop()
+            pid = running_pid()
+            if pid:
+                result = terminate(pid)
+                if result['stopped']:
+                    logger.info(f"已终止后台调度器 PID={pid}")
+                else:
+                    logger.error(f"终止失败: {result['reason']}")
+                    sys.exit(1)
+            elif read_pid():
+                logger.warning("PID 文件存在但进程已不存在，已清理")
+                scheduler_system.stop()
+            else:
+                logger.info("未发现后台 PID，尝试停止当前进程内的调度器")
+                scheduler_system.stop()
         
         elif args.action == 'list':
             logger.info("列出所有定时任务...")
