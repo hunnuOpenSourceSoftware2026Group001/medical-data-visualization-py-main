@@ -1,0 +1,7 @@
+Comparing 9 fixed candidates on training-only five folds
+Nested fold 1/5: inner selection and sample-size curve
+Nested fold 2/5: inner selection and sample-size curve
+Nested fold 3/5: inner selection and sample-size curve
+Nested fold 4/5: inner selection and sample-size curve
+Nested fold 5/5: inner selection and sample-size curve
+{"selected": "base_300", "nested_mean": {"mlp": {"roc_auc": 0.5070488510839388, "pr_auc_ap": 0.33580384966656174, "balanced_accuracy": 0.5140244550770866, "f1": 0.33648406731113495}, "random_forest": {"roc_auc": 0.546407348337173, "pr_auc_ap": 0.367799867659548, "balanced_accuracy": 0.5183864965443912, "f1": 0.299219740832644}}, "quality_gate_passed": false}

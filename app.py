@@ -68,6 +68,8 @@ app = Flask(__name__)
 try:
     from traffic.api import traffic_bp, traffic_socketio
     app.register_blueprint(traffic_bp)
+    from traffic.prediction_api import create_prediction_blueprint
+    app.register_blueprint(create_prediction_blueprint())
     traffic_socketio.init_app(app)
     print("✅ 交通内核模块已加载（Blueprint + WebSocket /ws/traffic）")
 except ImportError as e:
